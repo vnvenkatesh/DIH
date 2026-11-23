@@ -62,6 +62,43 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
             }
         }
 
+        // Echo of what was actually sent upstream, with credentials masked, for debugging.
+        const maskSecret = (v: string) => v.length <= 8 ? '••••' : `${v.slice(0, 4)}••••${v.slice(-4)}`;
+        const SENSITIVE_REQ_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie', 'x-api-key']);
+        const maskedRequestHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(requestHeaders)) {
+            if (SENSITIVE_REQ_HEADERS.has(k)) {
+                const m = /^(Bearer|Basic)\s+(.*)$/i.exec(v);
+                maskedRequestHeaders[k] = m ? `${m[1]} ${maskSecret(m[2])}` : maskSecret(v);
+            } else {
+                maskedRequestHeaders[k] = v;
+            }
+        }
+        const BODY_PREVIEW_MAX = 4000;
+        const requestEcho = {
+            method,
+            url: targetUrl.toString(),
+            headers: maskedRequestHeaders,
+            bodySize: requestBody !== undefined ? Buffer.byteLength(requestBody) : 0,
+            bodyPreview: requestBody !== undefined ? requestBody.slice(0, BODY_PREVIEW_MAX) : undefined,
+            bodyTruncated: requestBody !== undefined && requestBody.length > BODY_PREVIEW_MAX,
+        };
+
+        const errorHint = (code?: string, message?: string): string | undefined => {
+            switch (code) {
+                case 'ENOTFOUND': case 'EAI_AGAIN': return 'DNS lookup failed. Check the hostname spelling and that the server can resolve it (VPN / private DNS?).';
+                case 'ECONNREFUSED': return 'Connection refused. The host is reachable but nothing is listening on that port.';
+                case 'ECONNRESET': return 'The connection was reset by the remote server (often a proxy/firewall, or the server crashed mid-response).';
+                case 'ETIMEDOUT': case 'UND_ERR_CONNECT_TIMEOUT': return 'Timed out connecting. The host may be unreachable from this server (firewall / network allow-list).';
+                case 'CERT_HAS_EXPIRED': case 'DEPTH_ZERO_SELF_SIGNED_CERT': case 'SELF_SIGNED_CERT_IN_CHAIN':
+                case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE': case 'ERR_TLS_CERT_ALTNAME_INVALID':
+                    return 'TLS certificate problem. The target has an expired, self-signed, untrusted or mismatched certificate.';
+                case 'UND_ERR_HEADERS_TIMEOUT': case 'UND_ERR_BODY_TIMEOUT': return 'The server accepted the connection but was too slow sending headers/body.';
+            }
+            if (message && /invalid url|unsupported protocol/i.test(message)) return 'Only http:// and https:// URLs are supported.';
+            return undefined;
+        };
+
         const startTime = Date.now();
         const abortController = new AbortController();
         const timeoutHandle = setTimeout(() => abortController.abort(), 30_000);
@@ -75,22 +112,53 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
             if (requestBody !== undefined) fetchOptions.body = requestBody;
 
             const upstream = await fetch(targetUrl.toString(), fetchOptions);
-            const elapsed = Date.now() - startTime;
+            const ttfbMs = Date.now() - startTime;
             const responseContentType = upstream.headers.get('content-type') ?? '';
 
             const responseHeaders: Record<string, string> = {};
+            const headerList: [string, string][] = [];
             const skip = new Set(['transfer-encoding', 'connection', 'keep-alive', 'upgrade',
                 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers']);
             upstream.headers.forEach((value, key) => {
+                headerList.push([key, value]);
                 if (!skip.has(key.toLowerCase())) responseHeaders[key] = value;
             });
+            // Headers.forEach folds multiple Set-Cookie values into one; list them individually.
+            const setCookies: string[] = typeof (upstream.headers as any).getSetCookie === 'function'
+                ? (upstream.headers as any).getSetCookie() : [];
+            if (setCookies.length > 1) {
+                for (let i = headerList.length - 1; i >= 0; i--) if (headerList[i][0].toLowerCase() === 'set-cookie') headerList.splice(i, 1);
+                for (const c of setCookies) headerList.push(['set-cookie', c]);
+            }
 
             const MAX_SIZE = 20 * 1024 * 1024;
             const buffer = await upstream.arrayBuffer();
+            const elapsed = Date.now() - startTime;
             const size = buffer.byteLength;
+            const declaredLength = upstream.headers.get('content-length');
+            const magic = Buffer.from(buffer.slice(0, 5)).toString('latin1');
+            const looksLikePdf = magic === '%PDF-';
+
+            const upstreamInfo = {
+                finalUrl: upstream.url || targetUrl.toString(),
+                redirected: upstream.redirected,
+                declaredContentLength: declaredLength !== null && declaredLength !== '' ? Number(declaredLength) : null,
+                looksLikePdf,
+                ttfbMs,
+                downloadMs: elapsed - ttfbMs,
+                contentEncoding: upstream.headers.get('content-encoding') ?? '',
+            };
 
             if (size > MAX_SIZE) {
-                return res.status(413).json({ error: `Response too large (${(size / 1024 / 1024).toFixed(1)} MB). Maximum is 20 MB.` });
+                return res.status(413).json({
+                    error: `Response too large (${(size / 1024 / 1024).toFixed(1)} MB). Maximum is 20 MB.`,
+                    details: {
+                        stage: 'response-too-large',
+                        elapsed, request: requestEcho,
+                        upstreamStatus: upstream.status, upstreamStatusText: upstream.statusText,
+                        headerList, ...upstreamInfo,
+                    },
+                });
             }
 
             const isText =
@@ -108,8 +176,11 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
                 httpStatusText: upstream.statusText,
                 contentType: responseContentType,
                 headers: responseHeaders,
+                headerList,
                 elapsed,
                 size,
+                request: requestEcho,
+                ...upstreamInfo,
             };
 
             if (isText) {
@@ -118,10 +189,28 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
                 return res.json({ ...responsePayload, body: Buffer.from(buffer).toString('base64'), bodyEncoding: 'base64' });
             }
         } catch (fetchError: any) {
+            const elapsed = Date.now() - startTime;
             if (fetchError.name === 'AbortError' || abortController.signal.aborted) {
-                return res.status(504).json({ error: 'Request timed out after 30 seconds.' });
+                return res.status(504).json({
+                    error: 'Request timed out after 30 seconds.',
+                    details: {
+                        stage: 'timeout', elapsed, request: requestEcho,
+                        hint: 'The target did not finish responding within 30 seconds. Check that it is up and reachable from the server running this app.',
+                    },
+                });
             }
-            return res.status(502).json({ error: fetchError.message ?? 'Failed to reach the target URL.' });
+            // undici wraps the real reason (ENOTFOUND, ECONNREFUSED, cert errors...) in `cause`.
+            const cause = fetchError.cause ?? {};
+            const code: string | undefined = cause.code ?? fetchError.code;
+            const causeMessage: string | undefined = cause.message ?? undefined;
+            return res.status(502).json({
+                error: fetchError.message ?? 'Failed to reach the target URL.',
+                details: {
+                    stage: 'network', elapsed, request: requestEcho,
+                    errorName: fetchError.name, errorCode: code, causeMessage,
+                    hint: errorHint(code, `${fetchError.message ?? ''} ${causeMessage ?? ''}`),
+                },
+            });
         } finally {
             clearTimeout(timeoutHandle);
         }

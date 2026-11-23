@@ -356,11 +356,41 @@ function reducer(state: State, action: Action): State {
 }
 
 // ── Response state ─────────────────────────────────────────────────────────
+type RequestEcho = {
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    bodySize: number;
+    bodyPreview?: string;
+    bodyTruncated?: boolean;
+};
+
+type ErrorDetails = {
+    stage?: string;
+    elapsed?: number;
+    request?: RequestEcho;
+    errorName?: string;
+    errorCode?: string;
+    causeMessage?: string;
+    hint?: string;
+    upstreamStatus?: number;
+    upstreamStatusText?: string;
+    headerList?: [string, string][];
+};
+
+type ResponseTab = 'pdf' | 'body' | 'headers' | 'request' | 'details';
+
 type ResponseState =
     | { status: 'idle' }
     | { status: 'loading' }
-    | { status: 'success'; httpStatus: number; httpStatusText: string; contentType: string; body: string; bodyEncoding: 'text' | 'base64'; elapsed: number; size: number; headers: Record<string, string> }
-    | { status: 'error'; message: string };
+    | {
+        status: 'success'; httpStatus: number; httpStatusText: string; contentType: string; body: string;
+        bodyEncoding: 'text' | 'base64'; elapsed: number; size: number; headers: Record<string, string>;
+        headerList: [string, string][]; request?: RequestEcho; finalUrl?: string; redirected?: boolean;
+        declaredContentLength: number | null; looksLikePdf?: boolean; ttfbMs?: number; downloadMs?: number;
+        contentEncoding?: string; receivedAt: string;
+    }
+    | { status: 'error'; message: string; httpStatus?: number; details?: ErrorDetails; receivedAt: string };
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function formatSize(bytes: number): string {
@@ -438,6 +468,310 @@ const KeyValueEditor: React.FC<{
     </div>
 );
 
+// ── Response debug panels ──────────────────────────────────────────────────
+type SuccessResponse = Extract<ResponseState, { status: 'success' }>;
+type ErrorResponse = Extract<ResponseState, { status: 'error' }>;
+
+function headerValue(list: [string, string][] | undefined, name: string): string | undefined {
+    return list?.find(([k]) => k.toLowerCase() === name)?.[1];
+}
+
+function base64TextPreview(b64: string): string | null {
+    try {
+        const bin = atob(b64.slice(0, 5464));
+        if (!bin.length) return null;
+        let printable = 0;
+        for (let i = 0; i < bin.length; i++) {
+            const c = bin.charCodeAt(i);
+            if (c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) printable++;
+        }
+        return printable / bin.length > 0.9 ? bin : null;
+    } catch { return null; }
+}
+
+function buildHints(r: SuccessResponse): string[] {
+    const hints: string[] = [];
+    const ct = r.contentType.toLowerCase();
+    const s = r.httpStatus;
+    if (s === 401) {
+        const wa = headerValue(r.headerList, 'www-authenticate');
+        hints.push(`401 Unauthorized: credentials are missing or were rejected.${wa ? ` The server asks for: ${wa}.` : ''} Check the Auth tab.`);
+    }
+    if (s === 403) hints.push('403 Forbidden: credentials were accepted but lack permission, or an IP/WAF rule is blocking this server.');
+    if (s === 404) hints.push('404 Not Found: check the URL path and query parameters.');
+    if (s === 405) hints.push(`405 Method Not Allowed: try the other method.${headerValue(r.headerList, 'allow') ? ` Allowed: ${headerValue(r.headerList, 'allow')}.` : ''}`);
+    if (s === 415) hints.push('415 Unsupported Media Type: check the Content-Type header / body mode.');
+    if (s === 400 || s === 422) hints.push(`${s}: the server rejected the request payload. Check the Body tab for a validation message and compare with the Request tab.`);
+    if (s === 429) hints.push(`429 Too Many Requests.${headerValue(r.headerList, 'retry-after') ? ` Retry after ${headerValue(r.headerList, 'retry-after')}.` : ''}`);
+    if (s >= 500) hints.push(`${s} Server error: the failure is on the target service. Look in the Body tab for a stack trace / error id and in its server logs.`);
+    if (s >= 300 && s < 400) hints.push(`${s} redirect was not followed to a final response${headerValue(r.headerList, 'location') ? ` (Location: ${headerValue(r.headerList, 'location')})` : ''}.`);
+    if (r.redirected && r.finalUrl) hints.push(`Request was redirected. Final URL: ${r.finalUrl}. Auth headers may be dropped on cross-origin redirects.`);
+    if (r.size === 0) hints.push('Response body is empty (0 bytes).');
+    if (ct.includes('application/pdf') && r.looksLikePdf === false && r.size > 0) {
+        hints.push('Content-Type says PDF but the body does not start with "%PDF-". It is probably an error payload; see the Body tab.');
+    }
+    if (!ct.includes('application/pdf') && r.looksLikePdf) hints.push('Body is a PDF even though Content-Type is not application/pdf.');
+    if (ct.includes('json') && r.bodyEncoding === 'text' && r.body.trim()) {
+        try { JSON.parse(r.body); } catch { hints.push('Content-Type is JSON but the body is not valid JSON (it may be truncated or an HTML error page).'); }
+    }
+    if (ct.includes('text/html') && s >= 400) hints.push('Got an HTML error page, often from a gateway, proxy, load balancer or login page rather than the API itself.');
+    if (r.declaredContentLength !== null && !r.contentEncoding && r.declaredContentLength !== r.size) {
+        hints.push(`Content-Length header (${r.declaredContentLength} B) differs from bytes received (${r.size} B); the response may have been truncated.`);
+    }
+    return hints;
+}
+
+function buildDebugReport(r: SuccessResponse | ErrorResponse): string {
+    const L: string[] = [];
+    const req = r.status === 'success' ? r.request : r.details?.request;
+    L.push(`Fetch Doc debug report (${r.receivedAt})`);
+    L.push('');
+    if (req) {
+        L.push('=== REQUEST (credentials masked) ===');
+        L.push(`${req.method} ${req.url}`);
+        for (const [k, v] of Object.entries(req.headers)) L.push(`${k}: ${v}`);
+        if (req.bodyPreview !== undefined) { L.push(''); L.push(req.bodyPreview + (req.bodyTruncated ? `\n... (truncated, ${req.bodySize} bytes total)` : '')); }
+        L.push('');
+    }
+    if (r.status === 'error') {
+        L.push('=== FAILURE ===');
+        L.push(`Message: ${r.message}`);
+        if (r.httpStatus) L.push(`Proxy HTTP status: ${r.httpStatus}`);
+        const d = r.details;
+        if (d?.stage) L.push(`Stage: ${d.stage}`);
+        if (d?.errorCode) L.push(`Error code: ${d.errorCode}`);
+        if (d?.causeMessage) L.push(`Cause: ${d.causeMessage}`);
+        if (d?.elapsed !== undefined) L.push(`Elapsed: ${formatElapsed(d.elapsed)}`);
+        if (d?.hint) L.push(`Hint: ${d.hint}`);
+        if (d?.headerList?.length) {
+            L.push(''); L.push(`=== UPSTREAM RESPONSE HEADERS (${d.upstreamStatus} ${d.upstreamStatusText ?? ''}) ===`);
+            for (const [k, v] of d.headerList) L.push(`${k}: ${v}`);
+        }
+        return L.join('\n');
+    }
+    L.push('=== RESPONSE ===');
+    L.push(`Status: ${r.httpStatus} ${r.httpStatusText}`);
+    if (r.finalUrl) L.push(`Final URL: ${r.finalUrl}${r.redirected ? ' (redirected)' : ''}`);
+    L.push(`Size: ${r.size} bytes  Total: ${r.elapsed} ms${r.ttfbMs !== undefined ? `  TTFB: ${r.ttfbMs} ms` : ''}`);
+    for (const [k, v] of r.headerList) L.push(`${k}: ${v}`);
+    const hints = buildHints(r);
+    if (hints.length) { L.push(''); L.push('=== DIAGNOSTICS ==='); hints.forEach(h => L.push(`- ${h}`)); }
+    L.push('');
+    L.push('=== BODY ===');
+    if (r.bodyEncoding === 'text') {
+        L.push(r.body.length > 10000 ? `${r.body.slice(0, 10000)}\n... (truncated, ${r.body.length} chars total)` : r.body);
+    } else {
+        L.push(base64TextPreview(r.body) ?? `(binary, ${r.size} bytes${r.looksLikePdf ? ', PDF' : ''})`);
+    }
+    return L.join('\n');
+}
+
+const CopyLink: React.FC<{ text: () => string; label: string }> = ({ text, label }) => {
+    const [done, setDone] = useState(false);
+    return (
+        <button
+            type="button"
+            onClick={async () => {
+                try { await navigator.clipboard.writeText(text()); setDone(true); setTimeout(() => setDone(false), 2000); } catch { /* ignore */ }
+            }}
+            className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+        >
+            {done ? 'Copied!' : label}
+        </button>
+    );
+};
+
+const PanelSection: React.FC<{ title: string; action?: React.ReactNode; children: React.ReactNode }> = ({ title, action, children }) => (
+    <div className="mb-5">
+        <div className="flex items-center justify-between mb-1.5">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">{title}</p>
+            {action}
+        </div>
+        {children}
+    </div>
+);
+
+const KvTable: React.FC<{ rows: [string, React.ReactNode][] }> = ({ rows }) => (
+    <table className="w-full text-xs font-mono">
+        <tbody>
+            {rows.map(([k, v], i) => (
+                <tr key={`${k}-${i}`} className="align-top border-b border-slate-100 dark:border-slate-700/60 last:border-0">
+                    <td className="pr-3 py-1 text-slate-500 dark:text-slate-400 whitespace-nowrap">{k}</td>
+                    <td className="py-1 text-slate-700 dark:text-slate-300 break-all">{v}</td>
+                </tr>
+            ))}
+        </tbody>
+    </table>
+);
+
+const RequestPanel: React.FC<{ request?: RequestEcho }> = ({ request }) => {
+    if (!request) return <p className="p-4 text-sm text-slate-400 dark:text-slate-500">No request details available.</p>;
+    const headerRows = Object.entries(request.headers);
+    return (
+        <div className="p-4">
+            <p className="text-xs text-slate-400 dark:text-slate-500 mb-3">Exactly what the server sent upstream. Credentials are masked.</p>
+            <PanelSection title="Request line">
+                <p className="text-xs font-mono text-slate-700 dark:text-slate-300 break-all">
+                    <span className="font-bold">{request.method}</span> {request.url}
+                </p>
+            </PanelSection>
+            <PanelSection title={`Headers sent (${headerRows.length})`}>
+                {headerRows.length === 0
+                    ? <p className="text-xs text-slate-400 italic">None</p>
+                    : <KvTable rows={headerRows} />}
+            </PanelSection>
+            <PanelSection title={`Body sent (${formatSize(request.bodySize)})`}>
+                {request.bodyPreview
+                    ? <pre className="text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words bg-slate-50 dark:bg-slate-900/50 rounded p-2 max-h-64 overflow-auto">{request.bodyPreview}{request.bodyTruncated ? '\n… (truncated)' : ''}</pre>
+                    : <p className="text-xs text-slate-400 italic">No body</p>}
+            </PanelSection>
+        </div>
+    );
+};
+
+const HeadersPanel: React.FC<{ list: [string, string][] }> = ({ list }) => (
+    <div className="p-4">
+        <PanelSection
+            title={`Response headers (${list.length})`}
+            action={<CopyLink label="Copy" text={() => list.map(([k, v]) => `${k}: ${v}`).join('\n')} />}
+        >
+            {list.length === 0
+                ? <p className="text-xs text-slate-400 italic">No headers</p>
+                : <KvTable rows={list} />}
+        </PanelSection>
+    </div>
+);
+
+const DetailsPanel: React.FC<{ r: SuccessResponse }> = ({ r }) => {
+    const hints = buildHints(r);
+    const rows: [string, React.ReactNode][] = [
+        ['Status', `${r.httpStatus} ${r.httpStatusText}`],
+        ['Final URL', r.finalUrl ?? r.request?.url ?? ''],
+        ['Redirected', r.redirected ? 'Yes' : 'No'],
+        ['Content-Type', r.contentType || '(none)'],
+        ['Content-Encoding', r.contentEncoding || '(none)'],
+        ['Content-Length (header)', r.declaredContentLength !== null ? `${r.declaredContentLength} B` : '(not sent)'],
+        ['Bytes received', `${r.size} B (${formatSize(r.size)})`],
+        ['Body delivered as', r.bodyEncoding === 'base64' ? 'binary (base64)' : 'text'],
+        ['Starts with %PDF-', r.looksLikePdf === undefined ? 'n/a' : r.looksLikePdf ? 'Yes' : 'No'],
+        ['Time to first byte', r.ttfbMs !== undefined ? formatElapsed(r.ttfbMs) : 'n/a'],
+        ['Download time', r.downloadMs !== undefined ? formatElapsed(r.downloadMs) : 'n/a'],
+        ['Total time', formatElapsed(r.elapsed)],
+        ['Received at', r.receivedAt],
+    ];
+    return (
+        <div className="p-4">
+            <PanelSection title="Diagnostics" action={<CopyLink label="Copy debug report" text={() => buildDebugReport(r)} />}>
+                {hints.length === 0
+                    ? <p className="text-xs text-slate-500 dark:text-slate-400">No problems detected.</p>
+                    : (
+                        <ul className="space-y-1.5">
+                            {hints.map((h, i) => (
+                                <li key={i} className="text-xs rounded border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 px-2.5 py-1.5">{h}</li>
+                            ))}
+                        </ul>
+                    )}
+            </PanelSection>
+            <PanelSection title="Response summary"><KvTable rows={rows} /></PanelSection>
+        </div>
+    );
+};
+
+const ErrorPanel: React.FC<{ r: ErrorResponse }> = ({ r }) => {
+    const d = r.details;
+    const rows: [string, React.ReactNode][] = [];
+    if (d?.stage) rows.push(['Failed at', d.stage]);
+    if (r.httpStatus) rows.push(['Proxy HTTP status', String(r.httpStatus)]);
+    if (d?.errorCode) rows.push(['Error code', d.errorCode]);
+    if (d?.errorName) rows.push(['Error type', d.errorName]);
+    if (d?.causeMessage) rows.push(['Cause', d.causeMessage]);
+    if (d?.upstreamStatus) rows.push(['Upstream status', `${d.upstreamStatus} ${d.upstreamStatusText ?? ''}`]);
+    if (d?.elapsed !== undefined) rows.push(['Elapsed', formatElapsed(d.elapsed)]);
+    rows.push(['Occurred at', r.receivedAt]);
+    return (
+        <div className="p-4">
+            <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4 mb-4">
+                <p className="text-sm font-semibold text-red-700 dark:text-red-400 mb-1">Request Failed</p>
+                <p className="text-sm text-red-600 dark:text-red-300 break-words">{r.message}</p>
+                {d?.hint && <p className="text-xs text-red-700 dark:text-red-300 mt-2">Hint: {d.hint}</p>}
+            </div>
+            <PanelSection title="Failure details" action={<CopyLink label="Copy debug report" text={() => buildDebugReport(r)} />}>
+                <KvTable rows={rows} />
+            </PanelSection>
+            {d?.headerList && d.headerList.length > 0 && (
+                <PanelSection title={`Upstream response headers (${d.headerList.length})`}><KvTable rows={d.headerList} /></PanelSection>
+            )}
+            {d?.request && (
+                <div className="border-t border-slate-200 dark:border-slate-700 -mx-4 mt-2">
+                    <RequestPanel request={d.request} />
+                </div>
+            )}
+        </div>
+    );
+};
+
+const BodyPanel: React.FC<{
+    r: SuccessResponse;
+    contentBlocks: ContentBlock[] | null;
+    pdfSrc: string | null;
+}> = ({ r, contentBlocks, pdfSrc }) => {
+    const isJson = r.contentType.toLowerCase().includes('json');
+    const tiles = contentBlocks && contentBlocks.length > 0 ? (
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 flex flex-wrap gap-2">
+            <span className="w-full text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-1">Content Blocks</span>
+            {contentBlocks.map((block, i) => {
+                const filename = block.label ?? `content-block-${i + 1}${mimeToExt(block.mimeType)}`;
+                return (
+                    <button
+                        key={i}
+                        type="button"
+                        onClick={() => downloadBlock(block, filename)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700/50 hover:bg-slate-50 dark:hover:bg-slate-700 text-left transition-colors"
+                    >
+                        <svg className="w-5 h-5 text-indigo-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                        </svg>
+                        <div>
+                            <p className="text-xs font-medium text-slate-700 dark:text-slate-200">{filename}</p>
+                            <p className="text-xs text-slate-400 dark:text-slate-500">{block.mimeType}{block.encoding === 'base64' ? ' · base64 decoded' : ''}</p>
+                        </div>
+                    </button>
+                );
+            })}
+        </div>
+    ) : null;
+
+    let content: React.ReactNode;
+    if (r.size === 0) {
+        content = <p className="p-4 text-sm text-slate-400 dark:text-slate-500">Empty response body (0 bytes).</p>;
+    } else if (r.bodyEncoding === 'base64') {
+        const preview = pdfSrc ? null : base64TextPreview(r.body);
+        content = (
+            <div className="p-4 space-y-3">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-4 flex flex-col gap-2">
+                    <p className="text-sm text-slate-600 dark:text-slate-300">
+                        {pdfSrc ? 'PDF document' : 'Binary response'} ({formatSize(r.size)}){pdfSrc ? ' - shown in the PDF tab.' : ''}
+                    </p>
+                    <a href={`data:${r.contentType || 'application/octet-stream'};base64,${r.body}`} download={pdfSrc ? 'response.pdf' : 'response-body'} className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline font-medium">↓ Download response</a>
+                </div>
+                {preview && (
+                    <PanelSection title="Text preview (first 4 KB)">
+                        <pre className="text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words bg-slate-50 dark:bg-slate-900/50 rounded p-2">{preview}</pre>
+                    </PanelSection>
+                )}
+            </div>
+        );
+    } else {
+        content = (
+            <pre className="p-4 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                {isJson ? prettyJson(r.body) : r.body}
+            </pre>
+        );
+    }
+    return <div>{tiles}{content}</div>;
+};
+
+
 // ── Main Component ─────────────────────────────────────────────────────────
 interface FetchDocProps {
     initialUrl?: string;
@@ -453,7 +787,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
     const [isLoading, setIsLoading] = useState(false);
     const [elapsed, setElapsed] = useState(0);
     const [copied, setCopied] = useState(false);
-    const [showHeaders, setShowHeaders] = useState(false);
+    const [activeRespTab, setActiveRespTab] = useState<ResponseTab>('pdf');
     const abortRef = useRef<AbortController | null>(null);
     const timerRef = useRef<number | null>(null);
     const pdfObjectUrlRef = useRef<string | null>(null);
@@ -611,11 +945,19 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
 
             if (!res.ok) {
                 const err = await res.json().catch(() => ({ error: 'Server error' }));
-                setResponse({ status: 'error', message: err.error ?? `Server error: ${res.status}` });
+                setResponse({
+                    status: 'error',
+                    message: err.error ?? `Server error: ${res.status}`,
+                    httpStatus: res.status,
+                    details: err.details,
+                    receivedAt: new Date().toISOString(),
+                });
+                setActiveRespTab('details');
                 return;
             }
 
             const data = await res.json();
+            const headers: Record<string, string> = data.headers ?? {};
             setResponse({
                 status: 'success',
                 httpStatus: data.httpStatus,
@@ -625,12 +967,33 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                 bodyEncoding: data.bodyEncoding ?? 'text',
                 elapsed: data.elapsed ?? 0,
                 size: data.size ?? 0,
-                headers: data.headers ?? {},
+                headers,
+                headerList: data.headerList ?? Object.entries(headers),
+                request: data.request,
+                finalUrl: data.finalUrl,
+                redirected: data.redirected,
+                declaredContentLength: data.declaredContentLength ?? null,
+                looksLikePdf: data.looksLikePdf,
+                ttfbMs: data.ttfbMs,
+                downloadMs: data.downloadMs,
+                contentEncoding: data.contentEncoding,
+                receivedAt: new Date().toISOString(),
             });
+            // Non-2xx upstream responses open on Details; 2xx opens on PDF (if any) else Body.
+            // 'pdf' is resolved to 'body' at render time when no PDF exists.
+            setActiveRespTab(data.httpStatus >= 400 ? 'details' : 'pdf');
         } catch (err: any) {
             if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
             if (err.name === 'AbortError') { setResponse({ status: 'idle' }); }
-            else { setResponse({ status: 'error', message: err.message ?? 'Request failed.' }); }
+            else {
+                setResponse({
+                    status: 'error',
+                    message: err.message ?? 'Request failed.',
+                    details: { stage: 'client-network', hint: 'The browser could not reach this app\'s own API (/v1/fetch-doc). Check that the API server is running.' },
+                    receivedAt: new Date().toISOString(),
+                });
+                setActiveRespTab('details');
+            }
         } finally {
             setIsLoading(false);
             abortRef.current = null;
@@ -653,7 +1016,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
         setIsLoading(false);
         setElapsed(0);
         setCopied(false);
-        setShowHeaders(false);
+        setActiveRespTab('pdf');
         setLoadedProfileId(null);
         setSaveName('');
     }, []);
@@ -754,6 +1117,21 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
         if (state.rawBody === state.rdiDismissedFor) return false;
         return rdiIsLikelyContent(state.rawBody);
     }, [state.bodyMode, state.rawBody, state.rdiDismissedFor]);
+
+    // Response-pane tabs: a PDF tab exists only when the response contains a PDF
+    // (direct PDF body or a PDF content block inside JSON). Otherwise Body/Details fill the pane.
+    const viewerSrc = pdfBlockSrc ?? pdfSrc;
+    const respTab: ResponseTab = activeRespTab === 'pdf' && !viewerSrc ? 'body' : activeRespTab;
+    const respTabs: { id: ResponseTab; label: string }[] = response.status === 'success'
+        ? [
+            ...(viewerSrc ? [{ id: 'pdf' as ResponseTab, label: 'PDF' }] : []),
+            { id: 'body', label: 'Body' },
+            { id: 'headers', label: `Headers (${response.headerList.length})` },
+            { id: 'request', label: 'Request' },
+            { id: 'details', label: buildHints(response).length > 0 ? `Details (${buildHints(response).length})` : 'Details' },
+        ]
+        : [];
+
 
     const tabs: { id: RequestTab; label: string }[] = [
         { id: 'params', label: 'Params' },
@@ -862,7 +1240,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                                                     ) : (
                                                         <button
                                                             type="button"
-                                                            onClick={() => { dispatch({ type: 'load-profile', profile: p }); setLoadedProfileId(p.id); setShowProfiles(false); setResponse({ status: 'idle' }); setShowHeaders(false); }}
+                                                            onClick={() => { dispatch({ type: 'load-profile', profile: p }); setLoadedProfileId(p.id); setShowProfiles(false); setResponse({ status: 'idle' }); setActiveRespTab('pdf'); }}
                                                             className="flex-shrink-0 text-xs text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
                                                         >
                                                             Load
@@ -1175,13 +1553,6 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                                 )}
                                 <span className="text-xs text-slate-400">{formatSize(response.size)}</span>
                                 <span className="text-xs text-slate-400">{formatElapsed(response.elapsed)}</span>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowHeaders(h => !h)}
-                                    className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
-                                >
-                                    {showHeaders ? 'Hide headers' : 'Headers'}
-                                </button>
                                 {response.bodyEncoding === 'text' && (
                                     <button
                                         type="button"
@@ -1204,19 +1575,23 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                         )}
                     </div>
 
-                    {/* Response headers table */}
-                    {response.status === 'success' && showHeaders && (
-                        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 max-h-40 overflow-y-auto">
-                            <table className="w-full text-xs font-mono">
-                                <tbody>
-                                    {Object.entries(response.headers).map(([k, v]) => (
-                                        <tr key={k} className="align-top">
-                                            <td className="pr-3 text-slate-500 dark:text-slate-400 whitespace-nowrap py-0.5">{k}</td>
-                                            <td className="text-slate-700 dark:text-slate-300 break-all py-0.5">{v}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                    {/* Response tabs */}
+                    {response.status === 'success' && (
+                        <div className="flex border-b border-slate-200 dark:border-slate-700 px-1 flex-shrink-0 overflow-x-auto">
+                            {respTabs.map(t => (
+                                <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => setActiveRespTab(t.id)}
+                                    className={`px-3.5 py-2 text-xs font-semibold border-b-2 -mb-px whitespace-nowrap transition-colors ${
+                                        respTab === t.id
+                                            ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400'
+                                            : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                                    }`}
+                                >
+                                    {t.label}
+                                </button>
+                            ))}
                         </div>
                     )}
 
@@ -1244,115 +1619,23 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                             </div>
                         )}
 
-                        {response.status === 'error' && (
-                            <div className="p-4">
-                                <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-4">
-                                    <p className="text-sm font-semibold text-red-700 dark:text-red-400 mb-1">Request Failed</p>
-                                    <p className="text-sm text-red-600 dark:text-red-300">{response.message}</p>
+                        {response.status === 'error' && <ErrorPanel r={response} />}
+
+                        {response.status === 'success' && respTab === 'pdf' && viewerSrc && (
+                            <div className="flex flex-col gap-2 p-3 h-full">
+                                <div className="flex gap-3">
+                                    <a href={viewerSrc} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Open in new tab ↗</a>
+                                    <a href={viewerSrc} download="response.pdf" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Download PDF ↓</a>
                                 </div>
+                                <iframe src={viewerSrc} title="PDF response" className="flex-1 w-full rounded border border-slate-200 dark:border-slate-700" style={{ minHeight: '400px' }} />
                             </div>
                         )}
-
-                        {response.status === 'success' && (() => {
-                            const ct = response.contentType.toLowerCase();
-
-                            // ── Multi-block JSON response ──────────────────────────────
-                            if (contentBlocks && contentBlocks.length > 0) {
-                                const pdfBlock = contentBlocks.find(b => b.mimeType === 'application/pdf');
-                                const otherBlocks = contentBlocks.filter(b => b.mimeType !== 'application/pdf');
-                                return (
-                                    <div className="flex flex-col h-full min-h-0">
-                                        {/* Download tiles for non-PDF blocks */}
-                                        {otherBlocks.length > 0 && (
-                                            <div className="flex-shrink-0 px-4 py-3 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 flex flex-wrap gap-2">
-                                                <span className="w-full text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide mb-1">Content Blocks</span>
-                                                {otherBlocks.map((block, i) => {
-                                                    const ext = mimeToExt(block.mimeType);
-                                                    const filename = block.label ?? `content-block-${i + 1}${ext}`;
-                                                    return (
-                                                        <button
-                                                            key={i}
-                                                            type="button"
-                                                            onClick={() => downloadBlock(block, filename)}
-                                                            className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700/50 hover:bg-slate-50 dark:hover:bg-slate-700 text-left transition-colors"
-                                                        >
-                                                            <svg className="w-5 h-5 text-indigo-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                                                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                                                            </svg>
-                                                            <div>
-                                                                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">{filename}</p>
-                                                                <p className="text-xs text-slate-400 dark:text-slate-500">{block.mimeType}{block.encoding === 'base64' ? ' · base64 decoded' : ''}</p>
-                                                            </div>
-                                                        </button>
-                                                    );
-                                                })}
-                                                {/* PDF download tile when PDF is also present */}
-                                                {pdfBlock && pdfBlockSrc && (
-                                                    <a
-                                                        href={pdfBlockSrc}
-                                                        download="response.pdf"
-                                                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-700/50 hover:bg-slate-50 dark:hover:bg-slate-700 text-left transition-colors"
-                                                    >
-                                                        <svg className="w-5 h-5 text-red-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                                                            <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
-                                                        </svg>
-                                                        <div>
-                                                            <p className="text-xs font-medium text-slate-700 dark:text-slate-200">response.pdf</p>
-                                                            <p className="text-xs text-slate-400 dark:text-slate-500">application/pdf · Download</p>
-                                                        </div>
-                                                    </a>
-                                                )}
-                                            </div>
-                                        )}
-                                        {/* PDF viewer */}
-                                        {pdfBlock && pdfBlockSrc ? (
-                                            <div className="flex-1 flex flex-col p-3 min-h-0">
-                                                <div className="flex gap-3 mb-2 flex-shrink-0">
-                                                    <a href={pdfBlockSrc} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Open in new tab ↗</a>
-                                                    <a href={pdfBlockSrc} download="response.pdf" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Download PDF ↓</a>
-                                                </div>
-                                                <iframe src={pdfBlockSrc} title="PDF response" className="flex-1 w-full rounded border border-slate-200 dark:border-slate-700" style={{ minHeight: '400px' }} />
-                                            </div>
-                                        ) : !pdfBlock && otherBlocks.length === 0 ? (
-                                            <pre className="p-4 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
-                                                {prettyJson(response.body)}
-                                            </pre>
-                                        ) : null}
-                                    </div>
-                                );
-                            }
-
-                            // ── Single binary/PDF response ─────────────────────────────
-                            if (ct.includes('application/pdf') && pdfSrc) {
-                                return (
-                                    <div className="flex flex-col gap-2 p-3 h-full">
-                                        <div className="flex gap-3">
-                                            <a href={pdfSrc} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Open in new tab ↗</a>
-                                            <a href={pdfSrc} download="response.pdf" className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Download PDF ↓</a>
-                                        </div>
-                                        <iframe src={pdfSrc} title="PDF response" className="flex-1 w-full rounded border border-slate-200 dark:border-slate-700" style={{ minHeight: '400px' }} />
-                                    </div>
-                                );
-                            }
-                            if (response.bodyEncoding === 'base64') {
-                                return (
-                                    <div className="p-4">
-                                        <div className="rounded-lg border border-slate-200 dark:border-slate-700 p-4 flex flex-col gap-3">
-                                            <p className="text-sm text-slate-600 dark:text-slate-300">Binary response ({formatSize(response.size)})</p>
-                                            <a href={`data:${response.contentType};base64,${response.body}`} download="response-body" className="text-sm text-indigo-600 dark:text-indigo-400 hover:underline font-medium">↓ Download response</a>
-                                        </div>
-                                    </div>
-                                );
-                            }
-                            const displayBody = ct.includes('application/json') || ct.includes('+json')
-                                ? prettyJson(response.body)
-                                : response.body;
-                            return (
-                                <pre className="p-4 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
-                                    {displayBody}
-                                </pre>
-                            );
-                        })()}
+                        {response.status === 'success' && respTab === 'body' && (
+                            <BodyPanel r={response} contentBlocks={contentBlocks} pdfSrc={pdfSrc} />
+                        )}
+                        {response.status === 'success' && respTab === 'headers' && <HeadersPanel list={response.headerList} />}
+                        {response.status === 'success' && respTab === 'request' && <RequestPanel request={response.request} />}
+                        {response.status === 'success' && respTab === 'details' && <DetailsPanel r={response} />}
                     </div>
                 </div>
             </div>

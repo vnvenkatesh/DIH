@@ -361,7 +361,6 @@ export default function TemplateEditor({ template, onSaved, onCancel, onOpenFetc
           onFile={handleFileUpload}
           uploading={uploading}
           fileInputRef={fileInputRef}
-          onDrop={handleDrop}
         />
       )}
 
@@ -449,20 +448,71 @@ function UploadStep({
   onFile,
   uploading,
   fileInputRef,
-  onDrop,
 }: {
   onFile: (f: File) => void;
   uploading: boolean;
   fileInputRef: React.RefObject<HTMLInputElement>;
-  onDrop: (e: React.DragEvent) => void;
 }) {
+  const [dragOver, setDragOver] = useState(false);
+
+  const FORMAT_CARDS = [
+    {
+      ext: '.docx / .doc',
+      label: 'Word Document',
+      desc: 'Placeholders like {{field}}, <field>, or [field] are auto-extracted into the schema.',
+      accept: '.docx,.doc',
+      icon: (
+        <svg className="w-7 h-7 text-blue-500" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM8 17l1.5-5 1.5 3 1.5-3L14 17h-1l-1-3-1 3H8zm0-7h8v1H8v-1z"/>
+        </svg>
+      ),
+      color: 'border-blue-200 dark:border-blue-700 hover:border-blue-400 dark:hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-blue-900/20',
+      badge: 'bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300',
+    },
+    {
+      ext: '.html / .htm',
+      label: 'HTML File',
+      desc: 'Raw HTML with {{field}} placeholders. Paste or export from any editor.',
+      accept: '.html,.htm',
+      icon: (
+        <svg className="w-7 h-7 text-orange-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17.5 12h-15m11.667-4l3.333 4-3.333 4M2.5 8L5.833 12 2.5 16"/>
+        </svg>
+      ),
+      color: 'border-orange-200 dark:border-orange-700 hover:border-orange-400 dark:hover:border-orange-500 hover:bg-orange-50 dark:hover:bg-orange-900/20',
+      badge: 'bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300',
+    },
+    {
+      ext: '.pdf',
+      label: 'PDF Document',
+      desc: 'PDF becomes a locked background. Use the Layout tab to overlay dynamic fields and text.',
+      accept: '.pdf',
+      icon: (
+        <svg className="w-7 h-7 text-red-500" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zm-1 1.5L18.5 9H13V3.5zM9.5 14.5c0 .3-.2.5-.5.5H8v1H7v-3h2c.3 0 .5.2.5.5v1zm3.5.5h-1v-3h1c.6 0 1 .4 1 1v1c0 .6-.4 1-1 1zm4-2h-1v.5h1v1h-1V15h-1v-3h2v1z"/>
+          <path d="M8.5 14v.5H9V14h-.5zM12.5 13.5H13v1h-.5v-1z"/>
+        </svg>
+      ),
+      color: 'border-red-200 dark:border-red-700 hover:border-red-400 dark:hover:border-red-500 hover:bg-red-50 dark:hover:bg-red-900/20',
+      badge: 'bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300',
+    },
+  ];
+
+  if (uploading) {
+    return (
+      <div className="flex flex-col items-center gap-3 py-16 text-indigo-500">
+        <svg className="animate-spin w-8 h-8" fill="none" viewBox="0 0 24 24">
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+        </svg>
+        <span className="text-sm font-medium text-slate-600 dark:text-slate-300">Uploading and converting…</span>
+      </div>
+    );
+  }
+
   return (
-    <div
-      onDrop={onDrop}
-      onDragOver={e => e.preventDefault()}
-      className="border-2 border-dashed border-slate-300 dark:border-slate-600 rounded-xl p-12 text-center hover:border-indigo-400 dark:hover:border-indigo-500 transition-colors cursor-pointer"
-      onClick={() => fileInputRef.current?.click()}
-    >
+    <div className="space-y-4">
+      {/* Hidden file input — accept all three formats */}
       <input
         ref={fileInputRef}
         type="file"
@@ -470,30 +520,55 @@ function UploadStep({
         className="hidden"
         onChange={e => { const f = e.target.files?.[0]; if (f) onFile(f); }}
       />
-      {uploading ? (
-        <div className="flex flex-col items-center gap-3 text-indigo-500">
-          <svg className="animate-spin w-8 h-8" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-          </svg>
-          <span className="text-sm">Uploading and converting…</span>
-        </div>
-      ) : (
-        <>
-          <svg className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
-          </svg>
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-300 mb-1">
-            Drop a Word document, HTML file, or PDF here
-          </p>
-          <p className="text-xs text-slate-400 dark:text-slate-500">
-            .docx, .doc, .html — placeholders as {'{{field}}'}, {'<field>'} or {'[field]'} are auto-detected
-          </p>
-          <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-            .pdf — background is locked; add overlay content in the Layout tab
-          </p>
-        </>
-      )}
+
+      {/* Format cards */}
+      <div className="grid grid-cols-3 gap-4">
+        {FORMAT_CARDS.map(fmt => (
+          <button
+            key={fmt.ext}
+            type="button"
+            onClick={() => {
+              if (fileInputRef.current) {
+                fileInputRef.current.accept = fmt.accept;
+                fileInputRef.current.click();
+                // reset accept after dialog closes so drag-drop still works for all types
+                setTimeout(() => { if (fileInputRef.current) fileInputRef.current.accept = '.docx,.doc,.html,.htm,.pdf'; }, 2000);
+              }
+            }}
+            className={`flex flex-col items-start gap-3 p-4 rounded-xl border-2 transition-all text-left cursor-pointer ${fmt.color}`}
+          >
+            <div className="flex items-center gap-2 w-full">
+              {fmt.icon}
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${fmt.badge}`}>{fmt.ext}</span>
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{fmt.label}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">{fmt.desc}</p>
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Drop zone */}
+      <div
+        onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) onFile(f); }}
+        onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onClick={() => fileInputRef.current?.click()}
+        className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
+          dragOver
+            ? 'border-indigo-400 bg-indigo-50 dark:bg-indigo-900/20'
+            : 'border-slate-300 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+        }`}
+      >
+        <svg className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+        </svg>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Or <span className="font-semibold text-indigo-600 dark:text-indigo-400">drag and drop</span> any supported file here
+        </p>
+        <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">.docx · .doc · .html · .htm · .pdf — up to 50 MB</p>
+      </div>
     </div>
   );
 }

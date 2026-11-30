@@ -239,6 +239,7 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [spProjectId, setSpProjectId] = useState<number | ''>('');
   const [spDetail, setSpDetail] = useState<ProjectDetail | null>(null);
   const [spFieldMap, setSpFieldMap] = useState<Record<number, TemplateField[]>>({});
+  const [spSelectedIds, setSpSelectedIds] = useState<Set<number>>(new Set());
   const [spLoading, setSpLoading] = useState(false);
   const [spError, setSpError] = useState('');
   const [spPayload, setSpPayload] = useState('');
@@ -432,8 +433,8 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
   // ── Sample Payload: load project detail + template fields ─────────────────
   useEffect(() => {
-    if (!spProjectId) { setSpDetail(null); setSpFieldMap({}); setSpPayload(''); return; }
-    setSpLoading(true); setSpError(''); setSpDetail(null); setSpFieldMap({}); setSpPayload('');
+    if (!spProjectId) { setSpDetail(null); setSpFieldMap({}); setSpSelectedIds(new Set()); setSpPayload(''); return; }
+    setSpLoading(true); setSpError(''); setSpDetail(null); setSpFieldMap({}); setSpSelectedIds(new Set()); setSpPayload('');
     (async () => {
       try {
         const r = await apiFetch(`/v1/pdf-studio/templates/projects/${spProjectId}`, token!);
@@ -441,6 +442,7 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
         if (!r.ok) throw new Error(j.error ?? 'Failed to load project');
         const detail: ProjectDetail = j;
         setSpDetail(detail);
+        setSpSelectedIds(new Set(detail.templates.map(t => t.id)));
         // Load fields for each template
         const fieldMap: Record<number, TemplateField[]> = {};
         await Promise.all(detail.templates.map(async t => {
@@ -477,12 +479,14 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
     sharedFields.forEach(f => { sharedData[f.field_name] = spFieldDefault(f); });
 
     const sharedKeys = new Set(sharedFields.map(f => f.field_name));
-    const templateEntries = spDetail.templates.map(t => {
-      const fields = (spFieldMap[t.id] ?? []).filter(f => !sharedKeys.has(f.field_name));
-      const data: Record<string, any> = {};
-      fields.forEach(f => { data[f.field_name] = spFieldDefault(f); });
-      return { id: t.id, data };
-    });
+    const templateEntries = spDetail.templates
+      .filter(t => spSelectedIds.has(t.id))
+      .map(t => {
+        const fields = (spFieldMap[t.id] ?? []).filter(f => !sharedKeys.has(f.field_name));
+        const data: Record<string, any> = {};
+        fields.forEach(f => { data[f.field_name] = spFieldDefault(f); });
+        return { id: t.id, data };
+      });
 
     const payload: any = { templates: templateEntries };
     if (Object.keys(sharedData).length > 0) payload.shared_data = sharedData;
@@ -2814,12 +2818,22 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
             {spDetail && !spLoading && (
               <>
-                {/* Templates summary */}
+                {/* Templates — select which to include */}
                 <div className="mb-5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
                   <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
-                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wide">
-                      {spDetail.templates.length} form{spDetail.templates.length !== 1 ? 's' : ''}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={spDetail.templates.length > 0 && spSelectedIds.size === spDetail.templates.length}
+                        ref={el => { if (el) el.indeterminate = spSelectedIds.size > 0 && spSelectedIds.size < spDetail.templates.length; }}
+                        onChange={e => setSpSelectedIds(e.target.checked ? new Set(spDetail.templates.map(t => t.id)) : new Set())}
+                        className="w-4 h-4 rounded accent-indigo-600 cursor-pointer"
+                        title="Select / deselect all"
+                      />
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wide">
+                        Forms — {spSelectedIds.size} of {spDetail.templates.length} selected
+                      </span>
+                    </div>
                     {spDetail.schema.length > 0 && (
                       <span className="text-xs text-slate-400 italic">{spDetail.schema.length} shared field{spDetail.schema.length !== 1 ? 's' : ''} → <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded">shared_data</code></span>
                     )}
@@ -2830,24 +2844,47 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                     const fields = spFieldMap[t.id] ?? [];
                     const sharedKeys = new Set((spDetail.schema ?? []).map(f => f.field_name));
                     const ownFields = fields.filter(f => !sharedKeys.has(f.field_name));
+                    const checked = spSelectedIds.has(t.id);
                     return (
-                      <div key={t.id} className={`px-4 py-3 ${i < spDetail.templates.length - 1 ? 'border-b border-slate-100 dark:border-slate-700/60' : ''}`}>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-slate-800 dark:text-white truncate">{t.name}</p>
-                            {t.description && <p className="text-xs text-slate-400 mt-0.5 truncate">{t.description}</p>}
+                      <div
+                        key={t.id}
+                        onClick={() => {
+                          setSpSelectedIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(t.id)) next.delete(t.id); else next.add(t.id);
+                            return next;
+                          });
+                          setSpPayload('');
+                        }}
+                        className={`px-4 py-3 cursor-pointer transition-colors ${i < spDetail.templates.length - 1 ? 'border-b border-slate-100 dark:border-slate-700/60' : ''} ${checked ? 'bg-white dark:bg-slate-800' : 'bg-slate-50/60 dark:bg-slate-800/40 opacity-60'} hover:bg-indigo-50/40 dark:hover:bg-indigo-900/10`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {}}
+                            onClick={e => e.stopPropagation()}
+                            className="mt-0.5 w-4 h-4 rounded accent-indigo-600 cursor-pointer flex-shrink-0"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className={`text-sm font-medium truncate ${checked ? 'text-slate-800 dark:text-white' : 'text-slate-400 dark:text-slate-500'}`}>{t.name}</p>
+                                {t.description && <p className="text-xs text-slate-400 mt-0.5 truncate">{t.description}</p>}
+                              </div>
+                              <span className="flex-shrink-0 text-xs text-slate-400 mt-0.5">{ownFields.length} field{ownFields.length !== 1 ? 's' : ''}</span>
+                            </div>
+                            {ownFields.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {ownFields.map(f => (
+                                  <span key={f.field_name} className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] rounded font-mono ${f.is_required ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'}`}>
+                                    {f.field_name}{f.is_required && <span className="text-red-400 ml-0.5">*</span>}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                          <span className="flex-shrink-0 text-xs text-slate-400 mt-0.5">{ownFields.length} field{ownFields.length !== 1 ? 's' : ''}</span>
                         </div>
-                        {ownFields.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {ownFields.map(f => (
-                              <span key={f.field_name} className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] rounded font-mono ${f.is_required ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'}`}>
-                                {f.field_name}{f.is_required && <span className="text-red-400 ml-0.5">*</span>}
-                              </span>
-                            ))}
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -2857,10 +2894,10 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                 <div className="mb-6">
                   <button
                     onClick={generateSamplePayload}
-                    disabled={spDetail.templates.length === 0}
+                    disabled={spSelectedIds.size === 0}
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
                   >
-                    Generate Payload
+                    Generate Payload{spSelectedIds.size > 0 ? ` (${spSelectedIds.size} form${spSelectedIds.size !== 1 ? 's' : ''})` : ''}
                   </button>
                 </div>
 

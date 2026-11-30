@@ -246,6 +246,7 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [spCopied, setSpCopied] = useState(false);
   const [spCurlCopied, setSpCurlCopied] = useState(false);
   const [spApiKeyId, setSpApiKeyId] = useState<number | ''>('');
+  const [spOpeningFetchDoc, setSpOpeningFetchDoc] = useState(false);
 
   // ── Projects state ────────────────────────────────────────────────────────
   const [projects, setProjects] = useState<Project[]>([]);
@@ -502,6 +503,29 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   -H 'Content-Type: application/json' \\
   -d '${spPayload.replace(/'/g, "\\'")}' \\
   --output composed.pdf`;
+  };
+
+  const openInFetchDoc = async () => {
+    if (!spPayload) return;
+    setSpOpeningFetchDoc(true);
+    try {
+      let bearerToken = 'YOUR_API_KEY';
+      if (spApiKeyId) {
+        try {
+          const r = await apiFetch(`/v1/pdf-studio/templates/api-keys/${spApiKeyId}/reveal`, token!);
+          const j = await r.json();
+          if (r.ok && j.raw_key) bearerToken = j.raw_key;
+          else bearerToken = (apiKeys.find(k => k.id === spApiKeyId)?.key_prefix ?? 'YOUR_API_KEY') + '...';
+        } catch { /* keep placeholder */ }
+      }
+      onOpenFetchDoc({
+        url: `${window.location.origin}/v1/pdf-render`,
+        bearerToken,
+        jsonBody: spPayload,
+      });
+    } finally {
+      setSpOpeningFetchDoc(false);
+    }
   };
 
   // ── Open template for editing ─────────────────────────────────────────────
@@ -2903,13 +2927,13 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
                 {spPayload && (
                   <>
-                    {/* Endpoint + API key row */}
-                    <div className="mb-1 flex items-center justify-between gap-3 flex-wrap">
+                    {/* Endpoint + API key + Open in FetchDoc */}
+                    <div className="mb-3 flex items-center justify-between gap-3 flex-wrap">
                       <code className="text-xs font-mono text-slate-600 dark:text-slate-300">
                         POST {window.location.origin}/v1/pdf-render
                       </code>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-slate-400">API Key for curl:</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs text-slate-400">API Key:</span>
                         <select
                           value={spApiKeyId}
                           onChange={e => setSpApiKeyId(e.target.value ? Number(e.target.value) : '')}
@@ -2920,6 +2944,19 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                             <option key={k.id} value={k.id}>{k.name} ({k.key_prefix}…)</option>
                           ))}
                         </select>
+                        <button
+                          onClick={() => void openInFetchDoc()}
+                          disabled={spOpeningFetchDoc}
+                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-colors"
+                          title="Open this payload in FetchDoc with the correct multi-template URL pre-filled"
+                        >
+                          {spOpeningFetchDoc ? (
+                            <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/></svg>
+                          ) : (
+                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                          )}
+                          Open in FetchDoc
+                        </button>
                       </div>
                     </div>
 

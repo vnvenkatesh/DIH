@@ -1083,10 +1083,15 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   };
 
   // ── Insert placeholder into editor ────────────────────────────────────────
-  const insertPlaceholder = (fieldName: string) => {
+  const insertPlaceholder = (fieldName: string, displayLabel?: string) => {
     if (!editorRef.current) return;
     editorRef.current.focus();
-    const chip = `<span data-placeholder="${fieldName}" class="pdf-placeholder" contenteditable="false" style="background:#dbeafe;color:#1e40af;border-radius:3px;padding:0 4px;font-size:.85em;user-select:none">{{${fieldName}}}</span>&nbsp;`;
+    const isSys = fieldName.startsWith('__sys_');
+    const label = displayLabel ?? `{{${fieldName}}}`;
+    const style = isSys
+      ? 'background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:3px;padding:0 4px;font-size:.85em;user-select:none'
+      : 'background:#dbeafe;color:#1e40af;border-radius:3px;padding:0 4px;font-size:.85em;user-select:none';
+    const chip = `<span data-placeholder="${fieldName}" class="pdf-placeholder" contenteditable="false" style="${style}">${label}</span>&nbsp;`;
     document.execCommand('insertHTML', false, chip);
     setHtmlContent(htmlWithoutBadges(editorRef.current));
   };
@@ -3141,17 +3146,36 @@ const TypeIcon: React.FC<{ type: string; isArray?: boolean }> = ({ type, isArray
   return <span className={`${base} ${cls}`} title={`${type}${isArray ? '[]' : ''}`}>{lbl}</span>;
 };
 
+const SYS_FIELDS: { name: string; label: string; desc: string; icon: string }[] = [
+  { name: '__sys_date__',          label: 'System Date',   desc: 'MM/DD/YYYY',          icon: '📅' },
+  { name: '__sys_time__',          label: 'System Time',   desc: 'HH:MM AM/PM',         icon: '🕐' },
+  { name: '__sys_template_name__', label: 'Template Name', desc: 'Name of this template', icon: '📄' },
+  { name: '__sys_page_number__',   label: 'Page Number',   desc: 'Current page number', icon: '#' },
+  { name: '__sys_page_count__',    label: 'Page Count',    desc: 'Total pages in output', icon: '∑' },
+];
+
 const FieldsPanel: React.FC<{
   fields: TemplateField[];
   projectFields?: TemplateField[];
   projectName?: string;
-  onInsert: (name: string) => void;
+  onInsert: (name: string, label?: string) => void;
 }> = ({ fields, projectFields = [], projectName, onInsert }) => {
   const [search, setSearch] = React.useState('');
+  const [tplOpen, setTplOpen] = React.useState(true);
+  const [prjOpen, setPrjOpen] = React.useState(true);
+  const [sysOpen, setSysOpen] = React.useState(true);
+
   const q = search.toLowerCase();
   const filtered = (list: TemplateField[]) => q ? list.filter(f => f.field_name.toLowerCase().includes(q)) : list;
   const tplFields = filtered(fields);
   const prjFields = filtered(projectFields);
+  const sysFields = q ? SYS_FIELDS.filter(f => f.label.toLowerCase().includes(q) || f.desc.toLowerCase().includes(q)) : SYS_FIELDS;
+
+  const Chevron = ({ open }: { open: boolean }) => (
+    <svg className={`w-3 h-3 transition-transform flex-shrink-0 ${open ? '' : '-rotate-90'}`} viewBox="0 0 12 8" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M1 1.5l5 5 5-5"/>
+    </svg>
+  );
 
   return (
     <div className="w-60 flex-shrink-0 bg-white dark:bg-slate-800 border-l border-slate-200 dark:border-slate-700 flex flex-col">
@@ -3161,40 +3185,83 @@ const FieldsPanel: React.FC<{
           className="w-full px-2 py-1 text-xs border border-slate-200 dark:border-slate-600 rounded-md bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
       </div>
       <div className="flex-1 overflow-y-auto py-1 px-2">
-        {/* Template-level fields */}
-        {tplFields.length > 0 && (
-          <>
-            <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide px-1 pt-1.5 pb-0.5">Template</p>
-            {tplFields.map(f => (
-              <button key={f._key ?? f.field_name} onClick={() => onInsert(f.field_name)}
-                className="w-full text-left flex items-center gap-1.5 px-1.5 py-1 text-xs rounded hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-indigo-700 dark:text-indigo-300 font-mono transition-colors"
-                title={`Insert {{${f.field_name}}}`}>
-                <TypeIcon type={f.field_type} isArray={f.is_array} />
-                <span className="truncate">{f.field_name}{f.is_array ? '[]' : ''}</span>
-              </button>
-            ))}
-          </>
+
+        {/* ── Template section ── */}
+        {fields.length > 0 && (
+          <div>
+            <button onClick={() => setTplOpen(o => !o)}
+              className="w-full flex items-center justify-between px-1 pt-2 pb-0.5 text-indigo-500 dark:text-indigo-400 hover:opacity-80 transition-opacity">
+              <span className="text-[10px] font-semibold uppercase tracking-wide">Template</span>
+              <Chevron open={tplOpen} />
+            </button>
+            {tplOpen && (
+              tplFields.length > 0 ? tplFields.map(f => (
+                <button key={f._key ?? f.field_name} onClick={() => onInsert(f.field_name)}
+                  className="w-full text-left flex items-center gap-1.5 px-1.5 py-1 text-xs rounded hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-indigo-700 dark:text-indigo-300 font-mono transition-colors"
+                  title={`Insert {{${f.field_name}}}`}>
+                  <TypeIcon type={f.field_type} isArray={f.is_array} />
+                  <span className="truncate">{f.field_name}{f.is_array ? '[]' : ''}</span>
+                </button>
+              )) : search ? (
+                <p className="text-[11px] text-slate-400 italic px-1.5 py-1">No matches.</p>
+              ) : null
+            )}
+          </div>
         )}
-        {/* Project-level fields */}
-        {prjFields.length > 0 && (
-          <>
-            {tplFields.length > 0 && <div className="border-t border-slate-100 dark:border-slate-700 my-1" />}
-            <p className="text-[10px] font-semibold text-purple-500 uppercase tracking-wide px-1 pt-1.5 pb-0.5">
-              {projectName ? `Project: ${projectName}` : 'Project'}
-            </p>
-            {prjFields.map(f => (
-              <button key={f._key ?? f.field_name} onClick={() => onInsert(f.field_name)}
-                className="w-full text-left flex items-center gap-1.5 px-1.5 py-1 text-xs rounded hover:bg-purple-50 dark:hover:bg-purple-900/20 text-purple-700 dark:text-purple-300 font-mono transition-colors"
-                title={`Insert {{${f.field_name}}}`}>
-                <TypeIcon type={f.field_type} isArray={f.is_array} />
-                <span className="truncate">{f.field_name}{f.is_array ? '[]' : ''}</span>
-              </button>
-            ))}
-          </>
+
+        {/* ── Project section ── */}
+        {projectFields.length > 0 && (
+          <div>
+            {fields.length > 0 && <div className="border-t border-slate-100 dark:border-slate-700 mt-1.5" />}
+            <button onClick={() => setPrjOpen(o => !o)}
+              className="w-full flex items-center justify-between px-1 pt-2 pb-0.5 text-purple-500 dark:text-purple-400 hover:opacity-80 transition-opacity">
+              <span className="text-[10px] font-semibold uppercase tracking-wide truncate">
+                {projectName ? `Project: ${projectName}` : 'Project'}
+              </span>
+              <Chevron open={prjOpen} />
+            </button>
+            {prjOpen && (
+              prjFields.length > 0 ? prjFields.map(f => (
+                <button key={f._key ?? f.field_name} onClick={() => onInsert(f.field_name)}
+                  className="w-full text-left flex items-center gap-1.5 px-1.5 py-1 text-xs rounded hover:bg-purple-50 dark:hover:bg-purple-900/20 text-purple-700 dark:text-purple-300 font-mono transition-colors"
+                  title={`Insert {{${f.field_name}}}`}>
+                  <TypeIcon type={f.field_type} isArray={f.is_array} />
+                  <span className="truncate">{f.field_name}{f.is_array ? '[]' : ''}</span>
+                </button>
+              )) : search ? (
+                <p className="text-[11px] text-slate-400 italic px-1.5 py-1">No matches.</p>
+              ) : null
+            )}
+          </div>
         )}
-        {tplFields.length === 0 && prjFields.length === 0 && (
-          <p className="text-xs text-slate-400 py-3 px-1">
-            {search ? 'No matches.' : 'No fields yet — define them in the Schema step.'}
+
+        {/* ── System section (always visible) ── */}
+        <div>
+          <div className="border-t border-slate-100 dark:border-slate-700 mt-1.5" />
+          <button onClick={() => setSysOpen(o => !o)}
+            className="w-full flex items-center justify-between px-1 pt-2 pb-0.5 text-amber-600 dark:text-amber-400 hover:opacity-80 transition-opacity">
+            <span className="text-[10px] font-semibold uppercase tracking-wide">System</span>
+            <Chevron open={sysOpen} />
+          </button>
+          {sysOpen && (
+            sysFields.length > 0 ? sysFields.map(f => (
+              <button key={f.name} onClick={() => onInsert(f.name, f.label)}
+                className="w-full text-left flex items-center gap-1.5 px-1.5 py-1 text-xs rounded hover:bg-amber-50 dark:hover:bg-amber-900/20 text-amber-700 dark:text-amber-300 transition-colors"
+                title={f.desc}>
+                <span className="w-4 text-center flex-shrink-0 text-amber-500 dark:text-amber-400 font-bold text-[11px]">{f.icon}</span>
+                <span className="font-medium">{f.label}</span>
+                <span className="text-[10px] text-slate-400 dark:text-slate-500 ml-auto pl-1 truncate">{f.desc}</span>
+              </button>
+            )) : search ? (
+              <p className="text-[11px] text-slate-400 italic px-1.5 py-1">No matches.</p>
+            ) : null
+          )}
+        </div>
+
+        {/* Empty state when genuinely no template or project fields defined yet */}
+        {fields.length === 0 && projectFields.length === 0 && !search && (
+          <p className="text-[11px] text-slate-400 dark:text-slate-500 italic px-1 pb-2 mt-1">
+            No template fields yet — define them in the Schema step.
           </p>
         )}
       </div>

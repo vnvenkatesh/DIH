@@ -107,13 +107,20 @@ function fillPlaceholders(html: string, data: Record<string, any>): string {
   let result = html.replace(
     /<span[^>]*\bdata-placeholder="([^"]+)"[^>]*>[^<]*<\/span>/gi,
     (_match, field) => {
+      // Page number: CSS counter handles display — emit a styled span
+      if (field === '__sys_page_number__') return '<span class="dih-sys-page-number"></span>';
+      // Page count: sentinel replaced post-render once total pages are known
+      if (field === '__sys_page_count__') return `<span class="dih-sys-page-count">${PAGE_COUNT_SENTINEL}</span>`;
       const val = resolvePath(data, field);
       return val != null ? String(val) : '';
     }
   );
   // Also replace raw {{fieldName}} typed directly (not as a chip)
   result = result.replace(/\{\{([^}]+)\}\}/g, (_match, field) => {
-    const val = resolvePath(data, field.trim());
+    const f = field.trim();
+    if (f === '__sys_page_number__') return '<span class="dih-sys-page-number"></span>';
+    if (f === '__sys_page_count__') return `<span class="dih-sys-page-count">${PAGE_COUNT_SENTINEL}</span>`;
+    const val = resolvePath(data, f);
     return val != null ? String(val) : _match;
   });
   return result;
@@ -238,7 +245,12 @@ const BASE_STYLES = `
   td, th { border: 1px solid #ccc; padding: 4px 8px; vertical-align: top; }
   th { background: #f4f4f4; font-weight: 600; }
   img { max-width: 100%; height: auto; }
+  .dih-sys-page-number::before { content: counter(page); }
+  .dih-sys-page-count { /* text content is the page count number, replaced before render */ }
 `;
+
+/** Sentinel injected into HTML for page count; replaced with the real number after PDF is rendered. */
+export const PAGE_COUNT_SENTINEL = '\u0000SYS_PAGE_COUNT\u0000';
 
 /** Extract the base64 PDF data from PDF-background html_content markers. Returns null if not a PDF template. */
 export function extractPdfBase64(htmlContent: string): string | null {

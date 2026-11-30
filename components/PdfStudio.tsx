@@ -247,6 +247,9 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [spCurlCopied, setSpCurlCopied] = useState(false);
   const [spApiKeyId, setSpApiKeyId] = useState<number | ''>('');
   const [spOpeningFetchDoc, setSpOpeningFetchDoc] = useState(false);
+  const [spDebugResult, setSpDebugResult] = useState<{ status: number; body: any } | null>(null);
+  const [spDebugLoading, setSpDebugLoading] = useState(false);
+  const [spDebugError, setSpDebugError] = useState('');
 
   // ── Projects state ────────────────────────────────────────────────────────
   const [projects, setProjects] = useState<Project[]>([]);
@@ -492,6 +495,8 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
     const payload: any = { templates: templateEntries };
     if (Object.keys(sharedData).length > 0) payload.shared_data = sharedData;
     setSpPayload(JSON.stringify(payload, null, 2));
+    setSpDebugResult(null);
+    setSpDebugError('');
   };
 
   const buildSpCurl = () => {
@@ -525,6 +530,33 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
       });
     } finally {
       setSpOpeningFetchDoc(false);
+    }
+  };
+
+  const testPayloadDebug = async () => {
+    if (!spPayload) return;
+    setSpDebugLoading(true);
+    setSpDebugResult(null);
+    setSpDebugError('');
+    try {
+      if (!spApiKeyId) { setSpDebugError('Select an API key to validate the payload.'); return; }
+      const revealR = await apiFetch(`/v1/pdf-studio/templates/api-keys/${spApiKeyId}/reveal`, token!);
+      const revealJ = await revealR.json();
+      if (!revealR.ok || !revealJ.raw_key) {
+        setSpDebugError(revealJ.error ?? 'Could not reveal API key. If it was created before encrypted storage was added, delete it and create a new one.');
+        return;
+      }
+      const r = await fetch(`/v1/pdf-render?debug=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${revealJ.raw_key}` },
+        body: spPayload,
+      });
+      const j = await r.json();
+      setSpDebugResult({ status: r.status, body: j });
+    } catch (e: any) {
+      setSpDebugError(e.message ?? 'Request failed');
+    } finally {
+      setSpDebugLoading(false);
     }
   };
 
@@ -2945,6 +2977,17 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                           ))}
                         </select>
                         <button
+                          onClick={() => void testPayloadDebug()}
+                          disabled={spDebugLoading || !spApiKeyId}
+                          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white rounded-lg transition-colors"
+                          title="Validate the payload against the endpoint (runs in debug mode — no PDF generated)"
+                        >
+                          {spDebugLoading ? (
+                            <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/></svg>
+                          ) : '⚡'}
+                          Validate
+                        </button>
+                        <button
                           onClick={() => void openInFetchDoc()}
                           disabled={spOpeningFetchDoc}
                           className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-colors"
@@ -2990,8 +3033,22 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
                     <p className="mt-3 text-xs text-slate-400">
                       Fields marked <span className="text-red-400 font-mono">*</span> are required. Replace placeholder values before calling the endpoint.
-                      Add <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded">?debug=1</code> to get rendered HTML instead of a PDF.
+                      The <strong>Validate</strong> button runs the payload in debug mode — no PDF generated, just confirms the templates render successfully.
                     </p>
+
+                    {spDebugError && (
+                      <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/30 rounded-lg text-sm text-red-700 dark:text-red-300">{spDebugError}</div>
+                    )}
+
+                    {spDebugResult && (
+                      <div className={`mt-4 rounded-xl overflow-hidden border ${spDebugResult.status === 200 ? 'border-green-300 dark:border-green-700' : 'border-red-300 dark:border-red-700'}`}>
+                        <div className={`px-4 py-2 flex items-center gap-2 text-xs font-semibold ${spDebugResult.status === 200 ? 'bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300' : 'bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-300'}`}>
+                          {spDebugResult.status === 200 ? '✓' : '✗'} HTTP {spDebugResult.status} — {spDebugResult.status === 200 ? `${(spDebugResult.body.pages ?? []).length} template(s) rendered successfully` : 'Request failed'}
+                          {spDebugResult.body.errors?.length > 0 && ` · ${spDebugResult.body.errors.length} error(s)`}
+                        </div>
+                        <pre className="p-4 text-xs text-slate-200 bg-slate-900 font-mono overflow-auto max-h-72 whitespace-pre">{JSON.stringify(spDebugResult.body, null, 2)}</pre>
+                      </div>
+                    )}
                   </>
                 )}
               </>

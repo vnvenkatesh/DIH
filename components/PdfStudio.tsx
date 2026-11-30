@@ -489,7 +489,7 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
     if (editorRef.current) setHtmlContent(htmlWithoutBadges(editorRef.current));
   };
 
-  // ── Upload DOCX/HTML ──────────────────────────────────────────────────────
+  // ── Upload DOCX/HTML/PDF ──────────────────────────────────────────────────
   const handleUpload = async (file: File) => {
     setUploading(true); setUploadError('');
     try {
@@ -498,15 +498,21 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
       const r = await apiFetch('/v1/pdf-studio/templates/upload', token!, { method: 'POST', body: fd });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? 'Upload failed');
-      setHtmlContent(j.html ?? '');
-      setOriginalFormat(j.originalFormat ?? 'docx');
-      // Auto-populate fields from detected placeholders
-      const detected: string[] = j.placeholders ?? [];
-      if (detected.length && fields.length === 0) {
-        setFields(detected.map(p => ({
-          _key: uid(), field_name: p, field_type: 'string',
-          is_required: false, default_value: '', description: '', parent_field: '',
-        })));
+      if (j.originalFormat === 'pdf' && j.pdf) {
+        // Embed PDF base64 in html_content using comment markers (same format as PdfOverlayEditor)
+        setHtmlContent(`<!--PDF_DATA:${j.pdf}-->\n<!--PDF_PAGES:${j.pageCount ?? 1}-->\n`);
+        setOriginalFormat('pdf');
+      } else {
+        setHtmlContent(j.html ?? '');
+        setOriginalFormat(j.originalFormat ?? 'docx');
+        // Auto-populate fields from detected placeholders
+        const detected: string[] = j.placeholders ?? [];
+        if (detected.length && fields.length === 0) {
+          setFields(detected.map(p => ({
+            _key: uid(), field_name: p, field_type: 'string',
+            is_required: false, default_value: '', description: '', parent_field: '',
+          })));
+        }
       }
       setEditorStep(2);
     } catch (e: any) {
@@ -1263,7 +1269,7 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
             <div className="flex-1 flex items-center justify-center p-10">
               <div className="max-w-lg w-full">
                 <h2 className="text-xl font-semibold text-slate-900 dark:text-white mb-2">Upload template document</h2>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">Upload a Word (.docx) or HTML (.html) file. Use <code>{'{{fieldName}}'}</code>, <code>{'[fieldName]'}</code> or <code>{'<fieldName>'}</code> as placeholders.</p>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">Upload a Word (.docx), HTML (.html), or PDF (.pdf) file. Use <code>{'{{fieldName}}'}</code>, <code>{'[fieldName]'}</code> or <code>{'<fieldName>'}</code> as placeholders in DOCX/HTML. PDF becomes a locked background for field overlays.</p>
                 <DropZone onFile={handleUpload} uploading={uploading} />
                 {uploadError && <p className="mt-3 text-sm text-red-600 dark:text-red-400">{uploadError}</p>}
                 <div className="mt-6 text-center">
@@ -1453,6 +1459,12 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
             <div className="flex-1 flex overflow-hidden">
               {/* Editor area */}
               <div className="flex-1 flex flex-col overflow-hidden">
+                {originalFormat === 'pdf' && (
+                  <div className="flex-shrink-0 flex items-center gap-2 px-4 py-2 bg-blue-50 dark:bg-blue-900/20 border-b border-blue-200 dark:border-blue-800 text-xs text-blue-700 dark:text-blue-300">
+                    <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                    PDF background loaded — the original PDF will be used as the background when generating documents. Use field chips to add dynamic content overlaid on the PDF.
+                  </div>
+                )}
                 {/* Tabbed Ribbon */}
                 <div className="flex-shrink-0 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
                   {/* Tab labels */}
@@ -2924,7 +2936,7 @@ const DropZone: React.FC<{ onFile: (f: File) => void; uploading: boolean }> = ({
       onClick={() => inputRef.current?.click()}
       className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer transition-colors ${dragging ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20' : 'border-slate-300 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 bg-white dark:bg-slate-800'}`}
     >
-      <input ref={inputRef} type="file" accept=".docx,.doc,.html,.htm" className="hidden" onChange={e => { if (e.target.files?.[0]) onFile(e.target.files[0]); }} />
+      <input ref={inputRef} type="file" accept=".docx,.doc,.html,.htm,.pdf" className="hidden" onChange={e => { if (e.target.files?.[0]) onFile(e.target.files[0]); }} />
       {uploading ? (
         <div className="flex flex-col items-center gap-3">
           <svg className="w-8 h-8 text-indigo-500 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -2939,7 +2951,7 @@ const DropZone: React.FC<{ onFile: (f: File) => void; uploading: boolean }> = ({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
           </svg>
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Drop your file here, or click to browse</p>
-          <p className="text-xs text-slate-400 mt-1">.docx or .html, up to 50 MB</p>
+          <p className="text-xs text-slate-400 mt-1">.docx, .html or .pdf, up to 50 MB</p>
         </>
       )}
     </div>

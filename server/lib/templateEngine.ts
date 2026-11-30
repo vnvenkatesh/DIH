@@ -160,10 +160,53 @@ function expandLoops(html: string, rules: Rule[], data: Record<string, any>): st
     // Build a clean opening tag without the data-block-id so repeated rows don't trigger further processing
     const cleanOpenTag = block.openTagHtml.replace(/\s*data-block-id="[^"]*"/, '');
     const closeTag = `</${block.tagName}>`;
-    const expanded = items.map(item =>
-      cleanOpenTag + fillPlaceholders(innerContent, { ...data, ...item, _item: item }) + closeTag
+    const expanded = items.map((item, index) =>
+      cleanOpenTag + fillPlaceholders(innerContent, { ...data, ...item, _item: item, _loopIndex: index }) + closeTag
     ).join('');
     html = html.slice(0, block.start) + expanded + html.slice(block.end);
+  }
+  return html;
+}
+
+/**
+ * Expand rows/elements that carry data-loop-field="arrayPath" directly (no separate rule needed).
+ * Handles <tr data-loop-field="items"> style inline loop annotations inserted by the Layout editor.
+ */
+function expandInlineLoops(html: string, data: Record<string, any>): string {
+  // Match any opening tag that has data-loop-field (but NOT already processed)
+  const re = /<([a-zA-Z][a-zA-Z0-9]*)[^>]*\bdata-loop-field="([^"]+)"[^>]*>/i;
+  for (let safety = 0; safety < 50; safety++) {
+    const m = re.exec(html);
+    if (!m) break;
+
+    const arrayField = m[2];
+    // Inject a temporary data-block-id before the closing > so findBlock can locate it
+    const injectAt = m.index + m[0].length - 1; // position of '>'
+    const tempId = `_il${safety}`;
+    const patched = html.slice(0, injectAt) + ` data-block-id="${tempId}"` + html.slice(injectAt);
+
+    const block = findBlock(patched, tempId);
+    if (!block) {
+      // Avoid infinite loop — mark as processed
+      html = html.slice(0, m.index) + m[0].replace('data-loop-field=', 'data-loopf-done=') + html.slice(m.index + m[0].length);
+      continue;
+    }
+
+    const rawItems = resolvePath(data, arrayField) ?? [];
+    const items: any[] = Array.isArray(rawItems) ? rawItems : [];
+    console.log(`[templateEngine] inline-loop tag="${block.tagName}" arrayField="${arrayField}" items=${items.length}`);
+
+    const innerContent = stripBlockHeader(block.inner);
+    const cleanOpenTag = block.openTagHtml
+      .replace(/\s*data-block-id="[^"]*"/, '')
+      .replace(/\s*data-loop-field="[^"]*"/, '');
+    const closeTag = `</${block.tagName}>`;
+
+    const expanded = items.map((item, index) =>
+      cleanOpenTag + fillPlaceholders(innerContent, { ...data, ...item, _item: item, _loopIndex: index }) + closeTag
+    ).join('');
+
+    html = patched.slice(0, block.start) + expanded + patched.slice(block.end);
   }
   return html;
 }
@@ -209,6 +252,7 @@ export function renderTemplate(
 
   let html = htmlContent;
   html = expandLoops(html, rules, data);
+  html = expandInlineLoops(html, data);
   html = applyConditions(html, rules, data);
   html = fillPlaceholders(html, data);
   html = stripRuleBadges(html);   // remove editor-only badge <sup> elements

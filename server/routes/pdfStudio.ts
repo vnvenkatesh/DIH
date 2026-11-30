@@ -3,6 +3,7 @@ import multer from 'multer';
 import { randomBytes, createCipheriv, createDecipheriv, scryptSync } from 'crypto';
 import { hash } from 'bcryptjs';
 import mammoth from 'mammoth';
+import pdfParse from 'pdf-parse';
 import pool from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { renderTemplate } from '../lib/templateEngine.js';
@@ -323,8 +324,16 @@ router.post('/upload', requireAuth, upload.single('file'), async (req, res) => {
     html = normalizePlaceholders(result.value);
   } else if (ext === 'html' || ext === 'htm') {
     html = normalizePlaceholders(req.file.buffer.toString('utf-8'));
+  } else if (ext === 'pdf') {
+    let pageCount = 1;
+    try {
+      const parsed = await pdfParse(req.file.buffer);
+      pageCount = parsed.numpages;
+    } catch { /* fall back to 1 page */ }
+    const pdfBase64 = req.file.buffer.toString('base64');
+    return res.json({ pdf: pdfBase64, pageCount, html: '', placeholders: [], originalFormat: 'pdf' });
   } else {
-    return res.status(400).json({ error: 'Unsupported file type. Upload DOCX or HTML.' });
+    return res.status(400).json({ error: 'Unsupported file type. Upload DOCX, HTML, or PDF.' });
   }
 
   const placeholders = extractPlaceholders(html);

@@ -84,7 +84,7 @@ export default function TemplateList({ onNew, onEdit, onOpenFetchDoc }: Props) {
         <div>
           <h2 className="text-xl font-bold text-slate-800 dark:text-white">Templates</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Your private PDF templates — upload a DOCX to get started.
+            Your private PDF templates — upload a DOCX, HTML, or PDF to get started.
           </p>
         </div>
         <button
@@ -119,7 +119,7 @@ export default function TemplateList({ onNew, onEdit, onOpenFetchDoc }: Props) {
           </svg>
           <h3 className="text-base font-semibold text-slate-700 dark:text-slate-300 mb-1">No templates yet</h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
-            Upload a Word document to create your first PDF template.
+            Upload a Word document, HTML file, or PDF to create your first template.
           </p>
           <button
             onClick={onNew}

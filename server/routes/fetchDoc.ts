@@ -3,6 +3,10 @@ import { requireAuth, AuthRequest } from '../middleware/auth.js';
 
 const router = Router();
 
+// Vercel Functions: request and response bodies are limited to 4.5 MB (kept slightly under, in decimal MB).
+const VERCEL_BODY_LIMIT = 4_500_000;
+const formatMb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+
 router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
     try {
         const reqBody: Record<string, any> = req.body ?? {};
@@ -151,7 +155,7 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
 
             if (size > MAX_SIZE) {
                 return res.status(413).json({
-                    error: `Response too large (${(size / 1024 / 1024).toFixed(1)} MB). Maximum is 20 MB.`,
+                    error: `Response too large (${formatMb(size)}). The maximum this proxy accepts is 20 MB${process.env.VERCEL ? ' (and Vercel itself limits responses to 4.5 MB)' : ''}.`,
                     details: {
                         stage: 'response-too-large',
                         elapsed, request: requestEcho,
@@ -183,11 +187,30 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
                 ...upstreamInfo,
             };
 
-            if (isText) {
-                return res.json({ ...responsePayload, body: new TextDecoder().decode(buffer), bodyEncoding: 'text' });
-            } else {
-                return res.json({ ...responsePayload, body: Buffer.from(buffer).toString('base64'), bodyEncoding: 'base64' });
+            const finalPayload = isText
+                ? { ...responsePayload, body: new TextDecoder().decode(buffer), bodyEncoding: 'text' }
+                : { ...responsePayload, body: Buffer.from(buffer).toString('base64'), bodyEncoding: 'base64' };
+            const json = JSON.stringify(finalPayload);
+
+            // Vercel Functions cap response bodies at 4.5 MB. Our payload is the response wrapped in JSON
+            // (binary is base64, +33%), so check the real serialized size and fail with a clear message
+            // instead of letting the platform return an opaque error.
+            if (process.env.VERCEL) {
+                const payloadBytes = Buffer.byteLength(json);
+                if (payloadBytes > VERCEL_BODY_LIMIT) {
+                    return res.status(413).json({
+                        error: `Response is too large for Vercel. The upstream returned ${formatMb(size)} (${formatMb(payloadBytes)} once wrapped as JSON${isText ? '' : ' / base64'}), but Vercel Functions can return at most 4.5 MB. Run the app locally (limit 20 MB) or fetch a smaller document.`,
+                        details: {
+                            stage: 'vercel-response-limit',
+                            elapsed, request: requestEcho,
+                            upstreamStatus: upstream.status, upstreamStatusText: upstream.statusText,
+                            headerList, ...upstreamInfo,
+                            hint: 'The upstream call succeeded; only returning it to the browser exceeds the Vercel limit. Its status and headers are shown above.',
+                        },
+                    });
+                }
             }
+            return res.type('application/json').send(json);
         } catch (fetchError: any) {
             const elapsed = Date.now() - startTime;
             if (fetchError.name === 'AbortError' || abortController.signal.aborted) {

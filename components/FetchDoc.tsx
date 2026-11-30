@@ -651,6 +651,7 @@ const DetailsPanel: React.FC<{ r: SuccessResponse }> = ({ r }) => {
         ['Content-Type', r.contentType || '(none)'],
         ['Content-Encoding', r.contentEncoding || '(none)'],
         ['Content-Length (header)', r.declaredContentLength !== null ? `${r.declaredContentLength} B` : '(not sent)'],
+        ['Request body size', r.request ? (r.request.bodySize > 0 ? `${r.request.bodySize} B (${formatSize(r.request.bodySize)})` : '0 B (no body sent)') : 'n/a'],
         ['Bytes received', `${r.size} B (${formatSize(r.size)})`],
         ['Body delivered as', r.bodyEncoding === 'base64' ? 'binary (base64)' : 'text'],
         ['Starts with %PDF-', r.looksLikePdf === undefined ? 'n/a' : r.looksLikePdf ? 'Yes' : 'No'],
@@ -933,18 +934,38 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                 : { mode: 'none' },
         };
 
+        const bodyJson = JSON.stringify(payload);
+        const requestBytes = new Blob([bodyJson]).size;
+
         try {
             const res = await fetch('/v1/fetch-doc', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                body: JSON.stringify(payload),
+                body: bodyJson,
                 signal: controller.signal,
             });
 
             if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
 
             if (!res.ok) {
-                const err = await res.json().catch(() => ({ error: 'Server error' }));
+                const raw = await res.text().catch(() => '');
+                let err: { error?: string; details?: ErrorDetails } | null = null;
+                try { err = JSON.parse(raw); } catch { /* not JSON: platform/gateway error */ }
+                if (!err && res.status === 413) {
+                    // Vercel rejects oversized requests before our route runs, with a plain-text 413.
+                    err = {
+                        error: `Request is too large for Vercel. This request is ${formatSize(requestBytes)}, but Vercel Functions accept at most 4.5 MB per request. Reduce the request body, or run the app locally (limit 50 MB).`,
+                        details: {
+                            stage: 'vercel-request-limit',
+                            hint: 'The request never reached the proxy, so nothing was sent to the target URL. The body is sent to the server as JSON, which adds a little escaping overhead.',
+                        },
+                    };
+                } else if (!err) {
+                    err = {
+                        error: `Server error ${res.status}${raw.trim() ? `: ${raw.trim().slice(0, 300)}` : ''}`,
+                        details: { stage: 'gateway-error', hint: 'The response was not JSON, so it likely came from a gateway or the hosting platform rather than this app\'s API.' },
+                    };
+                }
                 setResponse({
                     status: 'error',
                     message: err.error ?? `Server error: ${res.status}`,

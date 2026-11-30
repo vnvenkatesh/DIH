@@ -314,7 +314,7 @@ export interface PdfTemplate {
   name: string;
   description: string;
   html_content: string;
-  original_format: 'docx' | 'html' | 'doc';
+  original_format: 'docx' | 'html' | 'doc' | 'pdf';
   created_by: number;
   created_at: string;
   updated_at: string;

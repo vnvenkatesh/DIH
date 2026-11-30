@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import * as pdfjsLib from 'pdfjs-dist';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -299,6 +300,9 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<number | null>(null);
 
+  // ── PDF background preview (Layout tab) ─────────────────────────────────
+  const [pdfPreviewUrls, setPdfPreviewUrls] = useState<string[]>([]);
+
   // ── Preview ───────────────────────────────────────────────────────────────
   const [previewHtml, setPreviewHtml] = useState('');
   const [previewing, setPreviewing] = useState(false);
@@ -462,6 +466,38 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
       }
     })();
   }, [spProjectId, token]);
+
+  // ── PDF background preview: render pages to data-URLs for the Layout tab ──
+  useEffect(() => {
+    if (originalFormat !== 'pdf' || editorStep !== 3) { setPdfPreviewUrls([]); return; }
+    const m = htmlContent.match(/<!--PDF_DATA:([A-Za-z0-9+/=\r\n]+)-->/);
+    if (!m) { setPdfPreviewUrls([]); return; }
+    const base64 = m[1].replace(/[\r\n]/g, '');
+    let cancelled = false;
+    (async () => {
+      try {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.624/build/pdf.worker.min.mjs';
+        const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+        const doc = await (pdfjsLib as any).getDocument({ data: bytes }).promise;
+        const urls: string[] = [];
+        for (let i = 1; i <= doc.numPages; i++) {
+          if (cancelled) break;
+          const page = await doc.getPage(i);
+          const viewport = page.getViewport({ scale: 1.5 });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext('2d')!;
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          urls.push(canvas.toDataURL('image/png'));
+        }
+        if (!cancelled) setPdfPreviewUrls(urls);
+      } catch (e) {
+        console.error('[PdfStudio] PDF preview render failed', e);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [originalFormat, htmlContent, editorStep]);
 
   // ── Sample Payload: generate JSON ─────────────────────────────────────────
   const spFieldDefault = (f: TemplateField): any => {
@@ -1901,31 +1937,50 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                     );
                   })()}
                   <div className="max-w-[800px] mx-auto bg-white dark:bg-slate-900 shadow-lg rounded min-h-[1000px] p-12">
-                    <div
-                      ref={editorRef}
-                      contentEditable
-                      suppressContentEditableWarning
-                      onInput={() => { if (editorRef.current) setHtmlContent(htmlWithoutBadges(editorRef.current)); }}
-                      onClick={e => {
-                        const badge = (e.target as HTMLElement).closest('[data-rule-badge]') as HTMLElement | null;
-                        if (badge) {
-                          const rect = badge.getBoundingClientRect();
-                          setBadgePopup({ x: rect.left, y: rect.bottom + 4, key: badge.getAttribute('data-rule-badge') ?? '' });
-                          setSelectedImage(null);
-                          return;
-                        }
-                        setBadgePopup(null);
-                        const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
-                        if (img) {
-                          const rect = img.getBoundingClientRect();
-                          setSelectedImage({ el: img, width: img.offsetWidth || img.naturalWidth, height: img.offsetHeight || img.naturalHeight, x: rect.left, y: rect.bottom + 6 });
-                        } else {
-                          setSelectedImage(null);
-                        }
-                      }}
-                      className="outline-none min-h-[800px] text-slate-800 dark:text-slate-200 leading-relaxed [&_table]:border-collapse [&_table]:w-full [&_td]:border [&_td]:border-slate-300 [&_td]:p-1 [&_th]:border [&_th]:border-slate-300 [&_th]:p-1 [&_th]:bg-slate-50 dark:[&_td]:border-slate-600 dark:[&_th]:border-slate-600 dark:[&_th]:bg-slate-700"
-                      style={{ fontFamily: 'Arial, sans-serif', fontSize: '14px' }}
-                    />
+                    {originalFormat === 'pdf' ? (
+                      pdfPreviewUrls.length > 0 ? (
+                        <div className="flex flex-col gap-4">
+                          {pdfPreviewUrls.map((url, i) => (
+                            <img key={i} src={url} alt={`Page ${i + 1}`} className="w-full shadow-sm border border-slate-200 dark:border-slate-700" />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-center h-64 text-slate-400 dark:text-slate-500">
+                          <div className="text-center">
+                            <svg className="w-12 h-12 mx-auto mb-3 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                            </svg>
+                            <p className="text-sm">Loading PDF preview…</p>
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      <div
+                        ref={editorRef}
+                        contentEditable
+                        suppressContentEditableWarning
+                        onInput={() => { if (editorRef.current) setHtmlContent(htmlWithoutBadges(editorRef.current)); }}
+                        onClick={e => {
+                          const badge = (e.target as HTMLElement).closest('[data-rule-badge]') as HTMLElement | null;
+                          if (badge) {
+                            const rect = badge.getBoundingClientRect();
+                            setBadgePopup({ x: rect.left, y: rect.bottom + 4, key: badge.getAttribute('data-rule-badge') ?? '' });
+                            setSelectedImage(null);
+                            return;
+                          }
+                          setBadgePopup(null);
+                          const img = (e.target as HTMLElement).closest('img') as HTMLImageElement | null;
+                          if (img) {
+                            const rect = img.getBoundingClientRect();
+                            setSelectedImage({ el: img, width: img.offsetWidth || img.naturalWidth, height: img.offsetHeight || img.naturalHeight, x: rect.left, y: rect.bottom + 6 });
+                          } else {
+                            setSelectedImage(null);
+                          }
+                        }}
+                        className="outline-none min-h-[800px] text-slate-800 dark:text-slate-200 leading-relaxed [&_table]:border-collapse [&_table]:w-full [&_td]:border [&_td]:border-slate-300 [&_td]:p-1 [&_th]:border [&_th]:border-slate-300 [&_th]:p-1 [&_th]:bg-slate-50 dark:[&_td]:border-slate-600 dark:[&_th]:border-slate-600 dark:[&_th]:bg-slate-700"
+                        style={{ fontFamily: 'Arial, sans-serif', fontSize: '14px' }}
+                      />
+                    )}
                   </div>
                 </div>
               </div>

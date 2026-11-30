@@ -240,6 +240,12 @@ const BASE_STYLES = `
   img { max-width: 100%; height: auto; }
 `;
 
+/** Extract the base64 PDF data from PDF-background html_content markers. Returns null if not a PDF template. */
+export function extractPdfBase64(htmlContent: string): string | null {
+  const m = htmlContent.match(/<!--PDF_DATA:([A-Za-z0-9+/=\r\n]+)-->/);
+  return m ? m[1].replace(/[\r\n]/g, '') : null;
+}
+
 export function renderTemplate(
   htmlContent: string,
   rules: Rule[],

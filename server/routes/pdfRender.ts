@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import pool from '../db.js';
 import { requireApiKey } from '../middleware/apiKeyAuth.js';
-import { renderTemplate } from '../lib/templateEngine.js';
+import { renderTemplate, extractPdfBase64 } from '../lib/templateEngine.js';
 
 const router = Router();
 
@@ -146,7 +146,12 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
     const debugMode = req.query.debug === '1';
     const formatOverride = req.query.format as string | undefined;
 
-    const renderedBodies: string[] = [];
+    // Per-template output: either an HTML body string or a raw PDF base64
+    type OutputItem =
+      | { kind: 'html'; body: string; pageSize?: string; marginMm?: number }
+      | { kind: 'pdf'; base64: string };
+
+    const outputItems: OutputItem[] = [];
     const debugPages: any[] = [];
     let firstPageSize: string | undefined;
     let firstMarginMm: number | undefined;
@@ -167,7 +172,25 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
       }
 
       const { tpl, rRows, fRows } = rec;
-      if (i === 0) { firstPageSize = tpl.page_size; firstMarginMm = tpl.margin_mm; }
+      if (outputItems.length === 0 && errors.length === i) {
+        firstPageSize = tpl.page_size;
+        firstMarginMm = tpl.margin_mm;
+      }
+
+      // PDF-background templates: embed the original PDF pages directly — no HTML rendering
+      if (tpl.original_format === 'pdf') {
+        const pdfBase64 = extractPdfBase64(tpl.html_content ?? '');
+        if (!pdfBase64) {
+          errors.push({ index: i, id: templateId, error: `Template "${templateId}" is marked as PDF but has no PDF data` });
+          continue;
+        }
+        if (debugMode) {
+          debugPages.push({ index: i, id: templateId, name: tpl.name, html: '', steps: { type: 'pdf-background', pages: (tpl.html_content ?? '').match(/<!--PDF_PAGES:(\d+)-->/)?.[ 1] ?? 'unknown' } });
+        } else {
+          outputItems.push({ kind: 'pdf', base64: pdfBase64 });
+        }
+        continue;
+      }
 
       const rawData = { ...sharedData, ...(entry.data ?? {}) };
       const { merged, missing } = mergeWithDefaults(rawData, fRows, tpl.html_content ?? '');
@@ -182,21 +205,17 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
       if (debugMode) {
         debugPages.push({ index: i, id: templateId, name: tpl.name, ...(rendered as object) });
       } else {
-        renderedBodies.push(extractBody(rendered as string));
+        outputItems.push({ kind: 'html', body: extractBody(rendered as string), pageSize: tpl.page_size, marginMm: tpl.margin_mm });
       }
-    }
-
-    if (errors.length && renderedBodies.length === 0 && !debugMode) {
-      return res.status(400).json({ error: 'All templates failed to render', details: errors });
     }
 
     if (debugMode) {
       return res.json({ pages: debugPages, errors });
     }
 
-    // Compose: join bodies with page-break divs
-    const pageBreak = '<div style="page-break-after:always;break-after:page;"></div>';
-    const composedBody = renderedBodies.join(pageBreak);
+    if (errors.length && outputItems.length === 0) {
+      return res.status(400).json({ error: 'All templates failed to render', details: errors });
+    }
 
     const BASE_STYLES = `
       * { box-sizing: border-box; }
@@ -211,37 +230,95 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
       th { background: #f4f4f4; font-weight: 600; }
       img { max-width: 100%; height: auto; }
     `;
-    const finalHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${BASE_STYLES}</style></head><body>${composedBody}</body></html>`;
+    const pageBreak = '<div style="page-break-after:always;break-after:page;"></div>';
 
-    const format = formatOverride ?? pageFormat(firstPageSize);
-    const margin = marginStr(firstMarginMm);
+    const hasPdfTemplates = outputItems.some(o => o.kind === 'pdf');
 
-    let browser: any;
-    try {
-      browser = await launchBrowser();
-    } catch (launchErr: any) {
-      return res.status(500).json({ error: 'PDF engine failed to start', detail: launchErr.message });
+    if (!hasPdfTemplates) {
+      // Fast path: all HTML — single puppeteer pass as before
+      const composedBody = outputItems.map(o => (o as { body: string }).body).join(pageBreak);
+      const finalHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${BASE_STYLES}</style></head><body>${composedBody}</body></html>`;
+      const format = formatOverride ?? pageFormat(firstPageSize);
+      const margin = marginStr(firstMarginMm);
+
+      let browser: any;
+      try { browser = await launchBrowser(); }
+      catch (e: any) { return res.status(500).json({ error: 'PDF engine failed to start', detail: e.message }); }
+
+      try {
+        const page = await browser.newPage();
+        await page.setContent(finalHtml, { waitUntil: 'load' });
+        const pdfBuffer = await page.pdf({ format, printBackground: true, margin: { top: margin, bottom: margin, left: margin, right: margin } });
+        res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="composed.pdf"', 'Content-Length': pdfBuffer.length, ...(errors.length ? { 'X-Skipped-Templates': errors.length.toString() } : {}) });
+        res.send(Buffer.from(pdfBuffer));
+      } finally {
+        await browser.close().catch(() => {});
+      }
+      return;
     }
 
-    try {
-      const page = await browser.newPage();
-      await page.setContent(finalHtml, { waitUntil: 'load' });
-      const pdfBuffer = await page.pdf({
-        format,
-        printBackground: true,
-        margin: { top: margin, bottom: margin, left: margin, right: margin },
-      });
+    // Mixed path: segment into consecutive HTML groups and PDF items, then merge with pdf-lib
+    type Segment =
+      | { kind: 'html-group'; bodies: string[]; pageSize?: string; marginMm?: number }
+      | { kind: 'pdf'; base64: string };
 
-      res.set({
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': 'inline; filename="composed.pdf"',
-        'Content-Length': pdfBuffer.length,
-        ...(errors.length ? { 'X-Skipped-Templates': errors.length.toString() } : {}),
-      });
-      res.send(Buffer.from(pdfBuffer));
+    const segments: Segment[] = [];
+    for (const item of outputItems) {
+      if (item.kind === 'html') {
+        const last = segments[segments.length - 1];
+        if (last && last.kind === 'html-group') {
+          last.bodies.push(item.body);
+        } else {
+          segments.push({ kind: 'html-group', bodies: [item.body], pageSize: item.pageSize, marginMm: item.marginMm });
+        }
+      } else {
+        segments.push({ kind: 'pdf', base64: item.base64 });
+      }
+    }
+
+    const { PDFDocument } = await import('pdf-lib');
+    const finalDoc = await PDFDocument.create();
+
+    let browser: any;
+    try { browser = await launchBrowser(); }
+    catch (e: any) { return res.status(500).json({ error: 'PDF engine failed to start', detail: e.message }); }
+
+    try {
+      for (const seg of segments) {
+        if (seg.kind === 'pdf') {
+          try {
+            const pdfBytes = Buffer.from(seg.base64, 'base64');
+            const srcDoc = await PDFDocument.load(pdfBytes);
+            const copied = await finalDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+            copied.forEach(p => finalDoc.addPage(p));
+          } catch (e: any) {
+            console.error('[pdf-render] failed to merge PDF template:', e.message);
+          }
+        } else {
+          const composedBody = seg.bodies.join(pageBreak);
+          const segHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${BASE_STYLES}</style></head><body>${composedBody}</body></html>`;
+          const format = formatOverride ?? pageFormat(seg.pageSize);
+          const margin = marginStr(seg.marginMm);
+          const page = await browser.newPage();
+          try {
+            await page.setContent(segHtml, { waitUntil: 'load' });
+            const pdfBytes = await page.pdf({ format, printBackground: true, margin: { top: margin, bottom: margin, left: margin, right: margin } });
+            const srcDoc = await PDFDocument.load(pdfBytes);
+            const copied = await finalDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+            copied.forEach(p => finalDoc.addPage(p));
+          } finally {
+            await page.close().catch(() => {});
+          }
+        }
+      }
     } finally {
       await browser.close().catch(() => {});
     }
+
+    const finalBytes = await finalDoc.save();
+    const finalBuffer = Buffer.from(finalBytes);
+    res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="composed.pdf"', 'Content-Length': finalBuffer.length, ...(errors.length ? { 'X-Skipped-Templates': errors.length.toString() } : {}) });
+    res.send(finalBuffer);
   } catch (err: any) {
     console.error('[pdf-render] multi-template error:', err);
     res.status(500).json({ error: 'PDF generation failed', detail: err.message ?? String(err) });

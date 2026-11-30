@@ -89,7 +89,7 @@ interface ProjectDetail {
   schema: TemplateField[];
 }
 
-type ActiveTab = 'projects' | 'templates' | 'apikeys';
+type ActiveTab = 'projects' | 'templates' | 'apikeys' | 'samplePayload';
 type EditorStep = 1 | 2 | 3 | 4 | 5;
 
 interface Props {
@@ -234,6 +234,17 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState('');
+
+  // ── Sample Payload tab state ───────────────────────────────────────────────
+  const [spProjectId, setSpProjectId] = useState<number | ''>('');
+  const [spDetail, setSpDetail] = useState<ProjectDetail | null>(null);
+  const [spFieldMap, setSpFieldMap] = useState<Record<number, TemplateField[]>>({});
+  const [spLoading, setSpLoading] = useState(false);
+  const [spError, setSpError] = useState('');
+  const [spPayload, setSpPayload] = useState('');
+  const [spCopied, setSpCopied] = useState(false);
+  const [spCurlCopied, setSpCurlCopied] = useState(false);
+  const [spApiKeyId, setSpApiKeyId] = useState<number | ''>('');
 
   // ── Projects state ────────────────────────────────────────────────────────
   const [projects, setProjects] = useState<Project[]>([]);
@@ -416,8 +427,78 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   }, [token]);
 
   useEffect(() => { loadTemplates(); }, [loadTemplates]);
-  useEffect(() => { if (activeTab === 'apikeys') loadApiKeys(); }, [activeTab, loadApiKeys]);
-  useEffect(() => { if (activeTab === 'projects') loadProjects(); }, [activeTab, loadProjects]);
+  useEffect(() => { if (activeTab === 'apikeys' || activeTab === 'samplePayload') loadApiKeys(); }, [activeTab, loadApiKeys]);
+  useEffect(() => { if (activeTab === 'projects' || activeTab === 'samplePayload') loadProjects(); }, [activeTab, loadProjects]);
+
+  // ── Sample Payload: load project detail + template fields ─────────────────
+  useEffect(() => {
+    if (!spProjectId) { setSpDetail(null); setSpFieldMap({}); setSpPayload(''); return; }
+    setSpLoading(true); setSpError(''); setSpDetail(null); setSpFieldMap({}); setSpPayload('');
+    (async () => {
+      try {
+        const r = await apiFetch(`/v1/pdf-studio/templates/projects/${spProjectId}`, token!);
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error ?? 'Failed to load project');
+        const detail: ProjectDetail = j;
+        setSpDetail(detail);
+        // Load fields for each template
+        const fieldMap: Record<number, TemplateField[]> = {};
+        await Promise.all(detail.templates.map(async t => {
+          const tr = await apiFetch(`/v1/pdf-studio/templates/${t.id}`, token!);
+          const tj = await tr.json();
+          fieldMap[t.id] = tj.fields ?? [];
+        }));
+        setSpFieldMap(fieldMap);
+      } catch (e: any) {
+        setSpError(e.message);
+      } finally {
+        setSpLoading(false);
+      }
+    })();
+  }, [spProjectId, token]);
+
+  // ── Sample Payload: generate JSON ─────────────────────────────────────────
+  const spFieldDefault = (f: TemplateField): any => {
+    if (f.default_value) return f.default_value;
+    switch (f.field_type) {
+      case 'number':  return 0;
+      case 'date':    return '2025-01-01';
+      case 'boolean': return true;
+      case 'array':   return [];
+      case 'object':  return {};
+      default:        return `sample_${f.field_name}`;
+    }
+  };
+
+  const generateSamplePayload = () => {
+    if (!spDetail) return;
+    const sharedFields = spDetail.schema ?? [];
+    const sharedData: Record<string, any> = {};
+    sharedFields.forEach(f => { sharedData[f.field_name] = spFieldDefault(f); });
+
+    const sharedKeys = new Set(sharedFields.map(f => f.field_name));
+    const templateEntries = spDetail.templates.map(t => {
+      const fields = (spFieldMap[t.id] ?? []).filter(f => !sharedKeys.has(f.field_name));
+      const data: Record<string, any> = {};
+      fields.forEach(f => { data[f.field_name] = spFieldDefault(f); });
+      return { id: t.id, data };
+    });
+
+    const payload: any = { templates: templateEntries };
+    if (Object.keys(sharedData).length > 0) payload.shared_data = sharedData;
+    setSpPayload(JSON.stringify(payload, null, 2));
+  };
+
+  const buildSpCurl = () => {
+    const keyVal = spApiKeyId
+      ? (apiKeys.find(k => k.id === spApiKeyId)?.key_prefix ?? 'YOUR_API_KEY') + '...'
+      : 'YOUR_API_KEY';
+    return `curl -X POST '${window.location.origin}/v1/pdf-render' \\
+  -H 'Authorization: Bearer ${keyVal}' \\
+  -H 'Content-Type: application/json' \\
+  -d '${spPayload.replace(/'/g, "\\'")}' \\
+  --output composed.pdf`;
+  };
 
   // ── Open template for editing ─────────────────────────────────────────────
   const openEditor = async (tpl?: Template) => {
@@ -2181,10 +2262,10 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
       {/* Tabs */}
       <div className="flex-shrink-0 bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-6 flex gap-6">
-        {(['projects', 'templates', 'apikeys'] as ActiveTab[]).map(tab => (
+        {(['projects', 'templates', 'apikeys', 'samplePayload'] as ActiveTab[]).map(tab => (
           <button key={tab} onClick={() => setActiveTab(tab)}
             className={`py-3 text-sm font-medium border-b-2 transition-colors ${activeTab === tab ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
-            {tab === 'projects' ? 'Projects' : tab === 'templates' ? 'Templates' : 'API Keys'}
+            {tab === 'projects' ? 'Projects' : tab === 'templates' ? 'Templates' : tab === 'apikeys' ? 'API Keys' : 'Sample Payload'}
           </button>
         ))}
       </div>
@@ -2684,6 +2765,163 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                 <p className="text-xs text-slate-500 mt-2">Templates render in order. Each gets its own <code className="bg-slate-800 px-1 rounded">data</code> plus <code className="bg-slate-800 px-1 rounded">shared_data</code> merged in. Add <code className="bg-slate-800 px-1 rounded">?debug=1</code> to get JSON instead of a PDF.</p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ── Sample Payload tab ── */}
+        {activeTab === 'samplePayload' && (
+          <div className="max-w-3xl">
+            <div className="mb-6">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white mb-1">Sample Payload</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Choose a project to generate a ready-to-use JSON payload for the multi-template render endpoint{' '}
+                <code className="text-xs bg-slate-100 dark:bg-slate-700 px-1 rounded">POST /v1/pdf-render</code>.
+              </p>
+            </div>
+
+            {/* Project selector */}
+            <div className="mb-6">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Project</label>
+              {projects.length === 0 ? (
+                <p className="text-sm text-slate-400 italic">No projects found. Create a project under the Projects tab first.</p>
+              ) : (
+                <select
+                  value={spProjectId}
+                  onChange={e => { setSpProjectId(e.target.value ? Number(e.target.value) : ''); setSpPayload(''); }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">— Choose a project —</option>
+                  {projects.map(p => (
+                    <option key={p.id} value={p.id}>{p.name} ({p.template_count} template{p.template_count !== 1 ? 's' : ''})</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {spLoading && (
+              <div className="flex items-center gap-2 text-sm text-slate-500 py-4">
+                <svg className="w-4 h-4 animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+                </svg>
+                Loading project details…
+              </div>
+            )}
+
+            {spError && (
+              <div className="p-3 bg-red-50 dark:bg-red-900/30 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">{spError}</div>
+            )}
+
+            {spDetail && !spLoading && (
+              <>
+                {/* Templates summary */}
+                <div className="mb-5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wide">
+                      {spDetail.templates.length} form{spDetail.templates.length !== 1 ? 's' : ''}
+                    </span>
+                    {spDetail.schema.length > 0 && (
+                      <span className="text-xs text-slate-400 italic">{spDetail.schema.length} shared field{spDetail.schema.length !== 1 ? 's' : ''} → <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded">shared_data</code></span>
+                    )}
+                  </div>
+                  {spDetail.templates.length === 0 ? (
+                    <p className="px-4 py-3 text-sm text-slate-400 italic">This project has no templates yet.</p>
+                  ) : spDetail.templates.map((t, i) => {
+                    const fields = spFieldMap[t.id] ?? [];
+                    const sharedKeys = new Set((spDetail.schema ?? []).map(f => f.field_name));
+                    const ownFields = fields.filter(f => !sharedKeys.has(f.field_name));
+                    return (
+                      <div key={t.id} className={`px-4 py-3 ${i < spDetail.templates.length - 1 ? 'border-b border-slate-100 dark:border-slate-700/60' : ''}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-800 dark:text-white truncate">{t.name}</p>
+                            {t.description && <p className="text-xs text-slate-400 mt-0.5 truncate">{t.description}</p>}
+                          </div>
+                          <span className="flex-shrink-0 text-xs text-slate-400 mt-0.5">{ownFields.length} field{ownFields.length !== 1 ? 's' : ''}</span>
+                        </div>
+                        {ownFields.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1">
+                            {ownFields.map(f => (
+                              <span key={f.field_name} className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] rounded font-mono ${f.is_required ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400'}`}>
+                                {f.field_name}{f.is_required && <span className="text-red-400 ml-0.5">*</span>}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Generate button */}
+                <div className="mb-6">
+                  <button
+                    onClick={generateSamplePayload}
+                    disabled={spDetail.templates.length === 0}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors"
+                  >
+                    Generate Payload
+                  </button>
+                </div>
+
+                {spPayload && (
+                  <>
+                    {/* Endpoint + API key row */}
+                    <div className="mb-1 flex items-center justify-between gap-3 flex-wrap">
+                      <code className="text-xs font-mono text-slate-600 dark:text-slate-300">
+                        POST {window.location.origin}/v1/pdf-render
+                      </code>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-slate-400">API Key for curl:</span>
+                        <select
+                          value={spApiKeyId}
+                          onChange={e => setSpApiKeyId(e.target.value ? Number(e.target.value) : '')}
+                          className="text-xs border border-slate-300 dark:border-slate-600 rounded px-2 py-1 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 focus:outline-none"
+                        >
+                          <option value="">— choose key —</option>
+                          {apiKeys.map(k => (
+                            <option key={k.id} value={k.id}>{k.name} ({k.key_prefix}…)</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* JSON payload */}
+                    <div className="relative bg-slate-900 rounded-xl mb-4 overflow-hidden">
+                      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-700">
+                        <span className="text-xs font-medium text-slate-400">Request body (JSON)</span>
+                        <button
+                          onClick={() => { navigator.clipboard.writeText(spPayload).then(() => { setSpCopied(true); setTimeout(() => setSpCopied(false), 2000); }).catch(() => {}); }}
+                          className="px-2 py-0.5 text-[10px] bg-slate-700 hover:bg-slate-600 text-slate-300 rounded transition-colors"
+                        >
+                          {spCopied ? '✓ Copied' : 'Copy JSON'}
+                        </button>
+                      </div>
+                      <pre className="p-4 text-xs text-slate-200 font-mono overflow-auto max-h-80 whitespace-pre">{spPayload}</pre>
+                    </div>
+
+                    {/* curl command */}
+                    <div className="relative bg-slate-900 rounded-xl overflow-hidden">
+                      <div className="flex items-center justify-between px-4 py-2 border-b border-slate-700">
+                        <span className="text-xs font-medium text-slate-400">curl</span>
+                        <button
+                          onClick={() => { navigator.clipboard.writeText(buildSpCurl()).then(() => { setSpCurlCopied(true); setTimeout(() => setSpCurlCopied(false), 2000); }).catch(() => {}); }}
+                          className="px-2 py-0.5 text-[10px] bg-slate-700 hover:bg-slate-600 text-slate-300 rounded transition-colors"
+                        >
+                          {spCurlCopied ? '✓ Copied' : 'Copy curl'}
+                        </button>
+                      </div>
+                      <pre className="p-4 text-xs text-green-400 font-mono overflow-auto max-h-56 whitespace-pre-wrap">{buildSpCurl()}</pre>
+                    </div>
+
+                    <p className="mt-3 text-xs text-slate-400">
+                      Fields marked <span className="text-red-400 font-mono">*</span> are required. Replace placeholder values before calling the endpoint.
+                      Add <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded">?debug=1</code> to get rendered HTML instead of a PDF.
+                    </p>
+                  </>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

@@ -33,7 +33,7 @@ import Flow from './components/Flow';
 import FetchDoc from './components/FetchDoc';
 import Projects from './components/Projects';
 import ProjectWorkspace from './components/ProjectWorkspace';
-import PdfStudio from './components/PdfStudio';
+import PdfStudio from './components/PdfStudio/index';
 import LLMWarning from './components/LLMWarning';
 import UserMenu from './components/UserMenu';
 import AiInUseIndicator from './components/AiInUseIndicator';

@@ -299,3 +299,27 @@ export function renderTemplate(
 
   return finalHtml;
 }
+
+/**
+ * Fill placeholders in header/footer HTML for Puppeteer's displayHeaderFooter mode.
+ * Page number and page count map to Puppeteer's .pageNumber/.totalPages classes.
+ */
+export function fillHFPlaceholders(html: string, data: Record<string, any>): string {
+  let result = html.replace(
+    /<span[^>]*\bdata-placeholder="([^"]+)"[^>]*>[^<]*<\/span>/gi,
+    (_match, field) => {
+      if (field === '__sys_page_number__') return '<span class="pageNumber"></span>';
+      if (field === '__sys_page_count__') return '<span class="totalPages"></span>';
+      const val = resolvePath(data, field);
+      return val != null ? String(val) : '';
+    }
+  );
+  result = result.replace(/\{\{([^}]+)\}\}/g, (_match, field) => {
+    const f = field.trim();
+    if (f === '__sys_page_number__') return '<span class="pageNumber"></span>';
+    if (f === '__sys_page_count__') return '<span class="totalPages"></span>';
+    const val = resolvePath(data, f);
+    return val != null ? String(val) : _match;
+  });
+  return result;
+}

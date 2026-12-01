@@ -136,7 +136,7 @@ router.get('/projects/:projectId', requireAuth, async (req, res) => {
 
 router.put('/projects/:projectId', requireAuth, async (req, res) => {
   const userId = (req as any).user.id;
-  const { name, description, schema } = req.body;
+  const { name, description, schema, header_config, footer_config } = req.body;
   const { rows } = await pool.query(
     `SELECT id FROM pdf_projects WHERE id = $1 AND created_by = $2`,
     [req.params.projectId, userId]
@@ -146,10 +146,16 @@ router.put('/projects/:projectId', requireAuth, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    if (name !== undefined) {
+    if (name !== undefined || header_config !== undefined || footer_config !== undefined) {
       await client.query(
-        `UPDATE pdf_projects SET name=$1, description=$2, updated_at=NOW() WHERE id=$3`,
-        [name, description ?? '', req.params.projectId]
+        `UPDATE pdf_projects SET name=COALESCE($1, name), description=COALESCE($2, description),
+         header_config=COALESCE($3::jsonb, header_config),
+         footer_config=COALESCE($4::jsonb, footer_config),
+         updated_at=NOW() WHERE id=$5`,
+        [name ?? null, description ?? null,
+         header_config !== undefined ? JSON.stringify(header_config) : null,
+         footer_config !== undefined ? JSON.stringify(footer_config) : null,
+         req.params.projectId]
       );
     }
     if (schema !== undefined) {
@@ -450,7 +456,7 @@ router.post('/', requireAuth, async (req, res) => {
 // ── Update template ───────────────────────────────────────────────────────────
 router.put('/:id', requireAuth, async (req, res) => {
   const userId = (req as any).user.id;
-  const { name, description, html_content, page_size, margin_mm, fields, rules } = req.body;
+  const { name, description, html_content, page_size, margin_mm, fields, rules, header_override, footer_override } = req.body;
 
   const { rows: existing } = await pool.query(
     `SELECT id FROM pdf_templates WHERE id = $1 AND created_by = $2`,
@@ -462,9 +468,13 @@ router.put('/:id', requireAuth, async (req, res) => {
   try {
     await client.query('BEGIN');
     await client.query(
-      `UPDATE pdf_templates SET name=$1, description=$2, html_content=$3, page_size=$4, margin_mm=$5, updated_at=NOW()
-       WHERE id=$6`,
-      [name, description ?? '', html_content, page_size ?? 'A4', margin_mm ?? 20, req.params.id]
+      `UPDATE pdf_templates SET name=$1, description=$2, html_content=$3, page_size=$4, margin_mm=$5,
+       header_override=$6::jsonb, footer_override=$7::jsonb, updated_at=NOW()
+       WHERE id=$8`,
+      [name, description ?? '', html_content, page_size ?? 'A4', margin_mm ?? 20,
+       header_override !== undefined ? JSON.stringify(header_override) : null,
+       footer_override !== undefined ? JSON.stringify(footer_override) : null,
+       req.params.id]
     );
 
     // Replace fields

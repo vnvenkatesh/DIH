@@ -314,10 +314,38 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   const [editorProjectSchema, setEditorProjectSchema] = useState<TemplateField[]>([]);
   const [editorXsdUploading, setEditorXsdUploading] = useState(false);
 
+  // ── Header / Footer state ─────────────────────────────────────────────────
+  interface HFConfig { enabled: boolean; heightMm: number; repeatOnEachPage: boolean; htmlContent: string; }
+  const DEFAULT_HEADER: HFConfig = { enabled: false, heightMm: 20, repeatOnEachPage: true, htmlContent: '' };
+  const DEFAULT_FOOTER: HFConfig = { enabled: false, heightMm: 15, repeatOnEachPage: true, htmlContent: '' };
+  const [projectHeader, setProjectHeader] = useState<HFConfig>(DEFAULT_HEADER);
+  const [projectFooter, setProjectFooter] = useState<HFConfig>(DEFAULT_FOOTER);
+  const [tplHeaderOverride, setTplHeaderOverride] = useState<HFConfig | null>(null);
+  const [tplFooterOverride, setTplFooterOverride] = useState<HFConfig | null>(null);
+  const [activeEditorZone, setActiveEditorZone] = useState<'content' | 'header' | 'footer'>('content');
+  const [hfScope, setHfScope] = useState<'project' | 'template'>('project');
+  const [showHorizontalRuler, setShowHorizontalRuler] = useState(false);
+  const [showVerticalRuler, setShowVerticalRuler] = useState(true);
+
+  const effectiveHeader: HFConfig = tplHeaderOverride ?? projectHeader;
+  const effectiveFooter: HFConfig = tplFooterOverride ?? projectFooter;
+  const activeHeader = hfScope === 'template' ? (tplHeaderOverride ?? projectHeader) : projectHeader;
+  const activeFooter = hfScope === 'template' ? (tplFooterOverride ?? projectFooter) : projectFooter;
+  const updateHeader = (patch: Partial<HFConfig>) => {
+    if (hfScope === 'template') setTplHeaderOverride(h => ({ ...(h ?? projectHeader), ...patch }));
+    else setProjectHeader(h => ({ ...h, ...patch }));
+  };
+  const updateFooter = (patch: Partial<HFConfig>) => {
+    if (hfScope === 'template') setTplFooterOverride(f => ({ ...(f ?? projectFooter), ...patch }));
+    else setProjectFooter(f => ({ ...f, ...patch }));
+  };
+
   // ── Editor refs ───────────────────────────────────────────────────────────
   const editorRef = useRef<HTMLDivElement>(null);
   const editorScrollRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const headerEditorRef = useRef<HTMLDivElement>(null);
+  const footerEditorRef = useRef<HTMLDivElement>(null);
 
   // ── Layout ribbon & inline rule badges ───────────────────────────────────
   const [ribbonTab, setRibbonTab] = useState<'formatting' | 'insert' | 'review' | 'table'>('formatting');
@@ -433,6 +461,8 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
     setOpenProject({ id: j.project.id, name: j.project.name, description: j.project.description, templates: j.templates ?? [], schema: j.schema ?? [] });
     setProjectSchema((j.schema ?? []).map((f: any) => ({ ...f, _key: uid() })));
     setProjectDetailTab('templates');
+    if (j.project?.header_config) setProjectHeader(j.project.header_config);
+    if (j.project?.footer_config) setProjectFooter(j.project.footer_config);
   }, [token]);
 
   useEffect(() => { loadTemplates(); }, [loadTemplates]);
@@ -599,8 +629,11 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
   // ── Open template for editing ─────────────────────────────────────────────
   const openEditor = async (tpl?: Template) => {
     setSaveError(''); setUploadError(''); setPreviewHtml(''); setPreviewError('');
-    // Reset project schema
+    // Reset project schema and H/F state
     setEditorProjectId(null); setEditorProjectName(''); setEditorProjectSchema([]);
+    setProjectHeader(DEFAULT_HEADER); setProjectFooter(DEFAULT_FOOTER);
+    setTplHeaderOverride(null); setTplFooterOverride(null);
+    setHfScope('project'); setActiveEditorZone('content');
     if (tpl) {
       setEditingId(tpl.id);
       setTplName(tpl.name);
@@ -620,19 +653,26 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
         rule_type: r.rule_type,
         rule_config: typeof r.rule_config === 'string' ? JSON.parse(r.rule_config) : (r.rule_config ?? {}),
       })));
-      // If template belongs to a project, load that project's schema
+      // If template belongs to a project, load that project's schema + H/F
       const firstProject = tpl.projects?.[0];
       if (firstProject) {
         try {
           const pr = await apiFetch(`/v1/pdf-studio/templates/projects/${firstProject.id}`, token!);
           const pj = await pr.json();
-          if (pr.ok && pj.schema?.length) {
-            setEditorProjectId(firstProject.id);
-            setEditorProjectName(firstProject.name);
-            setEditorProjectSchema((pj.schema ?? []).map((f: any) => ({ ...f, _key: uid() })));
+          if (pr.ok) {
+            if (pj.schema?.length) {
+              setEditorProjectId(firstProject.id);
+              setEditorProjectName(firstProject.name);
+              setEditorProjectSchema((pj.schema ?? []).map((f: any) => ({ ...f, _key: uid() })));
+            }
+            if (pj.project?.header_config) setProjectHeader(pj.project.header_config);
+            if (pj.project?.footer_config) setProjectFooter(pj.project.footer_config);
           }
         } catch {}
       }
+      // Load template-level H/F overrides (from the fetch already done above)
+      if (j.template?.header_override) setTplHeaderOverride(j.template.header_override);
+      if (j.template?.footer_override) setTplFooterOverride(j.template.footer_override);
       setEditorStep(3);
     } else {
       setEditingId(null);
@@ -714,6 +754,8 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
         margin_mm: tplMarginMm,
         fields: fields.map(({ _key, ...f }) => f),
         rules: rules.map(({ _key, ...r }) => r),
+        header_override: hfScope === 'template' ? (tplHeaderOverride ?? null) : undefined,
+        footer_override: hfScope === 'template' ? (tplFooterOverride ?? null) : undefined,
       };
       const path = editingId
         ? `/v1/pdf-studio/templates/${editingId}`
@@ -740,6 +782,14 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
         }
       }
       await loadTemplates();
+      // Persist project-level H/F when scope is 'project' and we know the project
+      if (hfScope === 'project' && editorProjectId) {
+        await apiFetch(`/v1/pdf-studio/templates/projects/${editorProjectId}`, token!, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ header_config: projectHeader, footer_config: projectFooter }),
+        });
+      }
     } catch (e: any) {
       setSaveError(e.message);
     } finally {
@@ -1082,10 +1132,13 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
     setHtmlContent(htmlWithoutBadges(editorRef.current));
   };
 
-  // ── Insert placeholder into editor ────────────────────────────────────────
+  // ── Insert placeholder into the active editor zone ────────────────────────
   const insertPlaceholder = (fieldName: string, displayLabel?: string) => {
-    if (!editorRef.current) return;
-    editorRef.current.focus();
+    const targetRef = activeEditorZone === 'header' ? headerEditorRef
+      : activeEditorZone === 'footer' ? footerEditorRef
+      : editorRef;
+    if (!targetRef.current) return;
+    targetRef.current.focus();
     const isSys = fieldName.startsWith('__sys_');
     const label = displayLabel ?? `{{${fieldName}}}`;
     const style = isSys
@@ -1093,7 +1146,13 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
       : 'background:#dbeafe;color:#1e40af;border-radius:3px;padding:0 4px;font-size:.85em;user-select:none';
     const chip = `<span data-placeholder="${fieldName}" class="pdf-placeholder" contenteditable="false" style="${style}">${label}</span>&nbsp;`;
     document.execCommand('insertHTML', false, chip);
-    setHtmlContent(htmlWithoutBadges(editorRef.current));
+    if (activeEditorZone === 'header') {
+      updateHeader({ htmlContent: headerEditorRef.current!.innerHTML });
+    } else if (activeEditorZone === 'footer') {
+      updateFooter({ htmlContent: footerEditorRef.current!.innerHTML });
+    } else if (editorRef.current) {
+      setHtmlContent(htmlWithoutBadges(editorRef.current));
+    }
   };
 
   // ── Toolbar command ───────────────────────────────────────────────────────
@@ -1725,6 +1784,16 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                       <div className="w-px h-5 bg-slate-200 dark:bg-slate-600 mx-1" />
                       <ToolbarBtn onClick={() => execCmd('undo')} title="Undo">↩</ToolbarBtn>
                       <ToolbarBtn onClick={() => execCmd('redo')} title="Redo">↪</ToolbarBtn>
+                      <div className="w-px h-5 bg-slate-200 dark:bg-slate-600 mx-1" />
+                      <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wide px-1">Rulers</span>
+                      <label className="flex items-center gap-1 px-1.5 py-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-700 rounded" title="Toggle horizontal ruler">
+                        <input type="checkbox" checked={showHorizontalRuler} onChange={e => setShowHorizontalRuler(e.target.checked)} className="accent-indigo-600 cursor-pointer" />
+                        H
+                      </label>
+                      <label className="flex items-center gap-1 px-1.5 py-1 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-700 rounded" title="Toggle vertical ruler">
+                        <input type="checkbox" checked={showVerticalRuler} onChange={e => setShowVerticalRuler(e.target.checked)} className="accent-indigo-600 cursor-pointer" />
+                        V
+                      </label>
                       {cursorInTable && (
                         <>
                           <div className="w-px h-5 bg-slate-300 dark:bg-slate-500 mx-1" />
@@ -1767,6 +1836,57 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                           Barcode
                         </span>
                       </ToolbarBtn>
+                      <div className="w-px h-5 bg-slate-200 dark:bg-slate-600 mx-1" />
+                      {/* Scope toggle */}
+                      <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-700 rounded-lg p-0.5">
+                        <button onClick={() => setHfScope('project')}
+                          className={`px-2 py-0.5 text-[10px] rounded font-medium transition-colors ${hfScope === 'project' ? 'bg-white dark:bg-slate-600 text-slate-800 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+                          Project
+                        </button>
+                        <button onClick={() => setHfScope('template')}
+                          className={`px-2 py-0.5 text-[10px] rounded font-medium transition-colors ${hfScope === 'template' ? 'bg-white dark:bg-slate-600 text-slate-800 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+                          Template
+                        </button>
+                      </div>
+                      <div className="w-px h-5 bg-slate-200 dark:bg-slate-600 mx-1" />
+                      {/* Header section */}
+                      <div className="flex items-center gap-1.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg px-2 py-1">
+                        <label className="flex items-center gap-1 text-xs text-amber-800 dark:text-amber-300 cursor-pointer font-medium">
+                          <input type="checkbox" checked={activeHeader.enabled} onChange={e => updateHeader({ enabled: e.target.checked })} className="accent-amber-600 cursor-pointer" />
+                          Header
+                        </label>
+                        {activeHeader.enabled && (
+                          <>
+                            <input type="number" min={5} max={80} value={activeHeader.heightMm}
+                              onChange={e => updateHeader({ heightMm: Number(e.target.value) })}
+                              className="w-10 px-1 py-0.5 text-xs border border-amber-300 dark:border-amber-600 rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500" />
+                            <span className="text-[10px] text-amber-600 dark:text-amber-400">mm</span>
+                            <label className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 cursor-pointer whitespace-nowrap">
+                              <input type="checkbox" checked={activeHeader.repeatOnEachPage} onChange={e => updateHeader({ repeatOnEachPage: e.target.checked })} className="accent-amber-600 cursor-pointer" />
+                              Repeat
+                            </label>
+                          </>
+                        )}
+                      </div>
+                      {/* Footer section */}
+                      <div className="flex items-center gap-1.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 rounded-lg px-2 py-1">
+                        <label className="flex items-center gap-1 text-xs text-amber-800 dark:text-amber-300 cursor-pointer font-medium">
+                          <input type="checkbox" checked={activeFooter.enabled} onChange={e => updateFooter({ enabled: e.target.checked })} className="accent-amber-600 cursor-pointer" />
+                          Footer
+                        </label>
+                        {activeFooter.enabled && (
+                          <>
+                            <input type="number" min={5} max={80} value={activeFooter.heightMm}
+                              onChange={e => updateFooter({ heightMm: Number(e.target.value) })}
+                              className="w-10 px-1 py-0.5 text-xs border border-amber-300 dark:border-amber-600 rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-white focus:outline-none focus:ring-1 focus:ring-amber-500" />
+                            <span className="text-[10px] text-amber-600 dark:text-amber-400">mm</span>
+                            <label className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 cursor-pointer whitespace-nowrap">
+                              <input type="checkbox" checked={activeFooter.repeatOnEachPage} onChange={e => updateFooter({ repeatOnEachPage: e.target.checked })} className="accent-amber-600 cursor-pointer" />
+                              Repeat
+                            </label>
+                          </>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1862,7 +1982,52 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                 {/* Hidden file input for image upload */}
                 <input type="file" accept="image/*" ref={imageInputRef} className="hidden" onChange={handleImageUpload} />
                 {/* Page */}
-                <div ref={editorScrollRef} className="flex-1 overflow-y-auto bg-slate-200 dark:bg-slate-700 p-6 relative">
+                <div ref={editorScrollRef} className="flex-1 overflow-y-auto bg-slate-200 dark:bg-slate-700 relative">
+                  {/* Horizontal ruler */}
+                  {showHorizontalRuler && (
+                    <div className="sticky top-0 z-10 ml-6 mr-6" style={{ marginLeft: showVerticalRuler ? 30 : 0 }}>
+                      <svg width="800" height="20" className="max-w-full" style={{ display: 'block', margin: '0 auto', background: '#f1f5f9' }}>
+                        {Array.from({ length: 211 }, (_, i) => i).map(mm => {
+                          const x = (mm / 210) * 800;
+                          const isMajor = mm % 10 === 0;
+                          const isMid = mm % 5 === 0;
+                          return (
+                            <g key={mm}>
+                              <line x1={x} y1={isMajor ? 0 : isMid ? 6 : 10} x2={x} y2={20} stroke="#94a3b8" strokeWidth={isMajor ? 1.5 : 0.75} />
+                              {isMajor && mm > 0 && <text x={x + 2} y={13} fontSize={8} fill="#64748b">{mm}</text>}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  )}
+                  <div className="flex p-6 pt-2">
+                  {/* Vertical ruler */}
+                  {showVerticalRuler && (
+                    <div className="flex-shrink-0 w-7 mt-0 self-stretch relative">
+                      <svg width="28" height="100%" className="absolute inset-0" style={{ background: '#f1f5f9' }}>
+                        {/* Zone bands */}
+                        {effectiveHeader.enabled && (
+                          <rect x={0} y={0} width={28} height={`${(effectiveHeader.heightMm / 297) * 100}%`} fill="rgba(251,191,36,0.15)" />
+                        )}
+                        {effectiveFooter.enabled && (
+                          <rect x={0} y={`${((297 - effectiveFooter.heightMm) / 297) * 100}%`} width={28} height={`${(effectiveFooter.heightMm / 297) * 100}%`} fill="rgba(251,191,36,0.15)" />
+                        )}
+                        {Array.from({ length: 298 }, (_, i) => i).map(mm => {
+                          const yPct = (mm / 297) * 100;
+                          const isMajor = mm % 10 === 0;
+                          const isMid = mm % 5 === 0;
+                          return (
+                            <g key={mm}>
+                              <line x1={isMajor ? 0 : isMid ? 10 : 16} y1={`${yPct}%`} x2={28} y2={`${yPct}%`} stroke="#94a3b8" strokeWidth={isMajor ? 1.5 : 0.75} />
+                              {isMajor && mm > 0 && <text x={1} y={`${yPct}%`} dy={3} fontSize={7} fill="#64748b">{mm}</text>}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    </div>
+                  )}
+                  <div className="flex-1">
                   {/* Badge popup — shown when a rule badge is clicked */}
                   {badgePopup && (() => {
                     const ruleIdx = rules.findIndex(x => x._key === badgePopup.key);
@@ -1941,7 +2106,31 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                       </div>
                     );
                   })()}
-                  <div className="max-w-[800px] mx-auto bg-white dark:bg-slate-900 shadow-lg rounded min-h-[1000px] p-12">
+                  <div className="max-w-[800px] mx-auto shadow-lg rounded overflow-hidden">
+                    {/* Header zone */}
+                    {effectiveHeader.enabled && (
+                      <div
+                        style={{ minHeight: `${effectiveHeader.heightMm * 3.78}px`, background: 'rgba(251,191,36,0.12)', borderBottom: '1px dashed #f59e0b', position: 'relative' }}
+                        onClick={() => setActiveEditorZone('header')}
+                      >
+                        <div style={{ position: 'absolute', top: 2, left: 4, fontSize: 9, color: '#b45309', fontWeight: 600, userSelect: 'none', pointerEvents: 'none' }}>
+                          HEADER {effectiveHeader.repeatOnEachPage ? '(every page)' : '(first page only)'}
+                          {activeEditorZone === 'header' && <span style={{ marginLeft: 6, color: '#d97706' }}>● editing</span>}
+                        </div>
+                        <div
+                          ref={headerEditorRef}
+                          contentEditable
+                          suppressContentEditableWarning
+                          onFocus={() => setActiveEditorZone('header')}
+                          onInput={() => { if (headerEditorRef.current) updateHeader({ htmlContent: headerEditorRef.current.innerHTML }); }}
+                          className="outline-none px-6 pt-5 pb-2 text-slate-800 dark:text-slate-200"
+                          style={{ fontFamily: 'Arial, sans-serif', fontSize: '11px', minHeight: `${effectiveHeader.heightMm * 3.78}px` }}
+                          dangerouslySetInnerHTML={{ __html: effectiveHeader.htmlContent || '' }}
+                        />
+                      </div>
+                    )}
+                    {/* Content zone */}
+                    <div className="bg-white dark:bg-slate-900 min-h-[1000px] p-12" onClick={() => setActiveEditorZone('content')}>
                     {originalFormat === 'pdf' ? (
                       pdfPreviewUrls.length > 0 ? (
                         <div className="flex flex-col gap-4">
@@ -1964,8 +2153,10 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                         ref={editorRef}
                         contentEditable
                         suppressContentEditableWarning
+                        onFocus={() => setActiveEditorZone('content')}
                         onInput={() => { if (editorRef.current) setHtmlContent(htmlWithoutBadges(editorRef.current)); }}
                         onClick={e => {
+                          setActiveEditorZone('content');
                           const badge = (e.target as HTMLElement).closest('[data-rule-badge]') as HTMLElement | null;
                           if (badge) {
                             const rect = badge.getBoundingClientRect();
@@ -1986,7 +2177,32 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
                         style={{ fontFamily: 'Arial, sans-serif', fontSize: '14px' }}
                       />
                     )}
+                    </div>
+                    {/* Footer zone */}
+                    {effectiveFooter.enabled && (
+                      <div
+                        style={{ minHeight: `${effectiveFooter.heightMm * 3.78}px`, background: 'rgba(251,191,36,0.12)', borderTop: '1px dashed #f59e0b', position: 'relative' }}
+                        onClick={() => setActiveEditorZone('footer')}
+                      >
+                        <div style={{ position: 'absolute', top: 2, left: 4, fontSize: 9, color: '#b45309', fontWeight: 600, userSelect: 'none', pointerEvents: 'none' }}>
+                          FOOTER {effectiveFooter.repeatOnEachPage ? '(every page)' : '(first page only)'}
+                          {activeEditorZone === 'footer' && <span style={{ marginLeft: 6, color: '#d97706' }}>● editing</span>}
+                        </div>
+                        <div
+                          ref={footerEditorRef}
+                          contentEditable
+                          suppressContentEditableWarning
+                          onFocus={() => setActiveEditorZone('footer')}
+                          onInput={() => { if (footerEditorRef.current) updateFooter({ htmlContent: footerEditorRef.current.innerHTML }); }}
+                          className="outline-none px-6 pt-5 pb-2 text-slate-800 dark:text-slate-200"
+                          style={{ fontFamily: 'Arial, sans-serif', fontSize: '11px', minHeight: `${effectiveFooter.heightMm * 3.78}px` }}
+                          dangerouslySetInnerHTML={{ __html: effectiveFooter.htmlContent || '' }}
+                        />
+                      </div>
+                    )}
                   </div>
+                  </div>{/* end flex-1 (ruler content wrapper) */}
+                  </div>{/* end flex (ruler row) */}
                 </div>
               </div>
               {/* Right sidebar: active rule panel + fields */}

@@ -1,9 +1,16 @@
 import { Router, Request, Response } from 'express';
 import pool from '../db.js';
 import { requireApiKey } from '../middleware/apiKeyAuth.js';
-import { renderTemplate, extractPdfBase64, PAGE_COUNT_SENTINEL } from '../lib/templateEngine.js';
+import { renderTemplate, extractPdfBase64, PAGE_COUNT_SENTINEL, fillHFPlaceholders } from '../lib/templateEngine.js';
 
 const router = Router();
+
+interface HFConfig {
+  enabled: boolean;
+  heightMm: number;
+  repeatOnEachPage: boolean;
+  htmlContent: string;
+}
 
 // ── Browser launcher ──────────────────────────────────────────────────────────
 
@@ -83,7 +90,30 @@ async function loadTemplateRecord(templateId: string | number, userId: number) {
     ),
   ]);
 
-  return { tpl: tRows[0], rRows, fRows };
+  const tpl = tRows[0];
+
+  // Resolve effective header/footer: template override ?? project default
+  let headerConfig: HFConfig | null = tpl.header_override ?? null;
+  let footerConfig: HFConfig | null = tpl.footer_override ?? null;
+
+  if (!headerConfig || !footerConfig) {
+    const { rows: ptRows } = await pool.query(
+      `SELECT project_id FROM pdf_project_templates WHERE template_id = $1 LIMIT 1`,
+      [tpl.id]
+    );
+    if (ptRows.length) {
+      const { rows: pRows } = await pool.query(
+        `SELECT header_config, footer_config FROM pdf_projects WHERE id = $1`,
+        [ptRows[0].project_id]
+      );
+      if (pRows.length) {
+        if (!headerConfig) headerConfig = pRows[0].header_config ?? null;
+        if (!footerConfig) footerConfig = pRows[0].footer_config ?? null;
+      }
+    }
+  }
+
+  return { tpl, rRows, fRows, headerConfig, footerConfig };
 }
 
 /** Merge data with template defaults; returns merged data or error.
@@ -138,6 +168,41 @@ function marginStr(marginMm?: number): string {
   return `${mm}mm`;
 }
 
+/** Build Puppeteer-compatible header/footer template HTML string. */
+function buildPuppeteerHFHtml(htmlContent: string, heightMm: number, marginMm: number, data: Record<string, any>): string {
+  const filled = fillHFPlaceholders(htmlContent, data);
+  return `<div style="font-size:11px;padding:2px ${marginMm}mm;width:100%;box-sizing:border-box;height:${heightMm}mm;overflow:hidden;font-family:Arial,sans-serif;line-height:1.4;">${filled}</div>`;
+}
+
+/** Render one HTML string to a PDF buffer using a Puppeteer page. */
+async function renderHtmlToPdf(
+  browser: any, html: string, format: string, margin: string,
+  hfOpts?: { displayHeaderFooter?: boolean; headerTemplate?: string; footerTemplate?: string; marginTop?: string; marginBottom?: string }
+): Promise<Buffer> {
+  const pg = await browser.newPage();
+  try {
+    await pg.setContent(html, { waitUntil: 'load' });
+    const bytes = await pg.pdf({
+      format,
+      printBackground: true,
+      ...(hfOpts?.displayHeaderFooter ? {
+        displayHeaderFooter: true,
+        headerTemplate: hfOpts.headerTemplate ?? '<div></div>',
+        footerTemplate: hfOpts.footerTemplate ?? '<div></div>',
+      } : {}),
+      margin: {
+        top: hfOpts?.marginTop ?? margin,
+        bottom: hfOpts?.marginBottom ?? margin,
+        left: margin,
+        right: margin,
+      },
+    });
+    return Buffer.from(bytes);
+  } finally {
+    await pg.close().catch(() => {});
+  }
+}
+
 // ── POST /v1/pdf-render — multi-template composition ─────────────────────────
 //
 //  Body:
@@ -156,7 +221,7 @@ function marginStr(marginMm?: number): string {
 router.post('/', requireApiKey, async (req: Request, res: Response) => {
   try {
     const userId = req.apiKeyUserId!;
-    const { templates: templateList, shared_data: sharedData = {} } = req.body ?? {};
+    const { templates: templateList, shared_data: sharedData = {}, header_config: reqHeader, footer_config: reqFooter } = req.body ?? {};
 
     if (!Array.isArray(templateList) || templateList.length === 0) {
       return res.status(400).json({
@@ -257,18 +322,6 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
 
     const { PDFDocument } = await import('pdf-lib');
 
-    /** Render one HTML string to a PDF buffer using a Puppeteer page. */
-    async function renderHtmlToPdf(browser: any, html: string, format: string, margin: string): Promise<Buffer> {
-      const pg = await browser.newPage();
-      try {
-        await pg.setContent(html, { waitUntil: 'load' });
-        const bytes = await pg.pdf({ format, printBackground: true, margin: { top: margin, bottom: margin, left: margin, right: margin } });
-        return Buffer.from(bytes);
-      } finally {
-        await pg.close().catch(() => {});
-      }
-    }
-
     if (!hasPdfTemplates) {
       // ── All-HTML path: single puppeteer render, two-pass when page count is needed ──
       const composedBody = outputItems.map(o => (o as { body: string }).body).join(pageBreak);
@@ -282,13 +335,26 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
 
       try {
         // If page count is used, do a first render to discover total pages, then re-render with the number
+        const hCfgM = reqHeader as HFConfig | undefined;
+        const fCfgM = reqFooter as HFConfig | undefined;
+        const hRepeatM = hCfgM?.enabled && hCfgM.repeatOnEachPage;
+        const fRepeatM = fCfgM?.enabled && fCfgM.repeatOnEachPage;
+        const marginMmNum = firstMarginMm ?? 20;
+        const hfOpts = (hRepeatM || fRepeatM) ? {
+          displayHeaderFooter: true,
+          headerTemplate: hRepeatM && hCfgM!.htmlContent ? buildPuppeteerHFHtml(hCfgM!.htmlContent, hCfgM!.heightMm, marginMmNum, sharedData) : '<div></div>',
+          footerTemplate: fRepeatM && fCfgM!.htmlContent ? buildPuppeteerHFHtml(fCfgM!.htmlContent, fCfgM!.heightMm, marginMmNum, sharedData) : '<div></div>',
+          marginTop: hRepeatM ? `${hCfgM!.heightMm + marginMmNum}mm` : margin,
+          marginBottom: fRepeatM ? `${fCfgM!.heightMm + marginMmNum}mm` : margin,
+        } : undefined;
+
         if (composedHtml.includes(PAGE_COUNT_SENTINEL)) {
           const firstPassBuf = await renderHtmlToPdf(browser, composedHtml, format, margin);
           const tmpDoc = await PDFDocument.load(firstPassBuf);
           const totalPages = tmpDoc.getPageCount();
           composedHtml = composedHtml.split(PAGE_COUNT_SENTINEL).join(String(totalPages));
         }
-        const pdfBuffer = await renderHtmlToPdf(browser, composedHtml, format, margin);
+        const pdfBuffer = await renderHtmlToPdf(browser, composedHtml, format, margin, hfOpts);
         res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="composed.pdf"', 'Content-Length': pdfBuffer.length, ...(errors.length ? { 'X-Skipped-Templates': errors.length.toString() } : {}) });
         res.send(pdfBuffer);
       } finally {
@@ -353,6 +419,20 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
       }
     }
 
+    // Compute H/F options for the mixed path
+    const mixedHCfg = reqHeader as HFConfig | undefined;
+    const mixedFCfg = reqFooter as HFConfig | undefined;
+    const mixedHRepeat = mixedHCfg?.enabled && mixedHCfg.repeatOnEachPage;
+    const mixedFRepeat = mixedFCfg?.enabled && mixedFCfg.repeatOnEachPage;
+    const mixedMarginMm = firstMarginMm ?? 20;
+    const mixedHfOpts = (mixedHRepeat || mixedFRepeat) ? {
+      displayHeaderFooter: true,
+      headerTemplate: mixedHRepeat && mixedHCfg!.htmlContent ? buildPuppeteerHFHtml(mixedHCfg!.htmlContent, mixedHCfg!.heightMm, mixedMarginMm, sharedData) : '<div></div>',
+      footerTemplate: mixedFRepeat && mixedFCfg!.htmlContent ? buildPuppeteerHFHtml(mixedFCfg!.htmlContent, mixedFCfg!.heightMm, mixedMarginMm, sharedData) : '<div></div>',
+      marginTop: mixedHRepeat ? `${mixedHCfg!.heightMm + mixedMarginMm}mm` : undefined,
+      marginBottom: mixedFRepeat ? `${mixedFCfg!.heightMm + mixedMarginMm}mm` : undefined,
+    } : undefined;
+
     // Phase 2: final render — inject page offset (counter-reset) and total page count
     const finalDoc = await PDFDocument.create();
     let browser: any;
@@ -381,7 +461,7 @@ router.post('/', requireApiKey, async (req: Request, res: Response) => {
           const marg = marginStr(seg.marginMm);
           // Inject counter-reset so page numbers continue from the correct offset
           const segHtml = buildFullHtml(bodyStr, BASE_STYLES, cumulativePages);
-          const pdfBytes = await renderHtmlToPdf(browser, segHtml, fmt, marg);
+          const pdfBytes = await renderHtmlToPdf(browser, segHtml, fmt, marg, mixedHfOpts);
           const srcDoc = await PDFDocument.load(pdfBytes);
           const copied = await finalDoc.copyPages(srcDoc, srcDoc.getPageIndices());
           copied.forEach(p => finalDoc.addPage(p));
@@ -417,8 +497,9 @@ router.post('/:templateId', requireApiKey, async (req: Request, res: Response) =
       });
     }
 
-    const { tpl, rRows, fRows } = rec;
-    const { merged, missing } = mergeWithDefaults(data, fRows, tpl.html_content ?? '');
+    const { tpl, rRows, fRows, headerConfig, footerConfig } = rec;
+    const rawData = { ...data, ...buildSystemData(tpl.name) };
+    const { merged, missing } = mergeWithDefaults(rawData, fRows, tpl.html_content ?? '');
     if (missing.length) {
       return res.status(400).json({ error: 'Missing required fields', fields: missing });
     }
@@ -430,6 +511,33 @@ router.post('/:templateId', requireApiKey, async (req: Request, res: Response) =
     if (debugMode) return res.json(rendered);
 
     const filledHtml = rendered as string;
+    const fmt    = pageFormat(tpl.page_size);
+    const margin = marginStr(tpl.margin_mm);
+    const marginMmNum = tpl.margin_mm ?? 20;
+
+    // Compute header/footer puppeteer options
+    const hCfg = headerConfig as HFConfig | null;
+    const fCfg = footerConfig as HFConfig | null;
+    const hRepeat = hCfg?.enabled && hCfg.repeatOnEachPage;
+    const fRepeat = fCfg?.enabled && fCfg.repeatOnEachPage;
+    const singleHfOpts = (hRepeat || fRepeat) ? {
+      displayHeaderFooter: true,
+      headerTemplate: hRepeat && hCfg!.htmlContent ? buildPuppeteerHFHtml(hCfg!.htmlContent, hCfg!.heightMm, marginMmNum, merged) : '<div></div>',
+      footerTemplate: fRepeat && fCfg!.htmlContent ? buildPuppeteerHFHtml(fCfg!.htmlContent, fCfg!.heightMm, marginMmNum, merged) : '<div></div>',
+      marginTop: hRepeat ? `${hCfg!.heightMm + marginMmNum}mm` : undefined,
+      marginBottom: fRepeat ? `${fCfg!.heightMm + marginMmNum}mm` : undefined,
+    } : undefined;
+
+    // Non-repeating header/footer: inject as first/last body element
+    let finalHtml = filledHtml;
+    if (hCfg?.enabled && !hCfg.repeatOnEachPage && hCfg.htmlContent) {
+      const hBar = `<div style="width:100%;height:${hCfg.heightMm}mm;overflow:hidden;margin-bottom:4px;">${fillHFPlaceholders(hCfg.htmlContent, merged)}</div>`;
+      finalHtml = finalHtml.replace('<body>', `<body>${hBar}`);
+    }
+    if (fCfg?.enabled && !fCfg.repeatOnEachPage && fCfg.htmlContent) {
+      const fBar = `<div style="width:100%;height:${fCfg.heightMm}mm;overflow:hidden;margin-top:4px;">${fillHFPlaceholders(fCfg.htmlContent, merged)}</div>`;
+      finalHtml = finalHtml.replace('</body>', `${fBar}</body>`);
+    }
 
     let browser: any;
     try {
@@ -439,21 +547,14 @@ router.post('/:templateId', requireApiKey, async (req: Request, res: Response) =
     }
 
     try {
-      const page = await browser.newPage();
-      await page.setContent(filledHtml, { waitUntil: 'load' });
-      const pdfBuffer = await page.pdf({
-        format: pageFormat(tpl.page_size),
-        printBackground: true,
-        margin: { top: marginStr(tpl.margin_mm), bottom: marginStr(tpl.margin_mm), left: marginStr(tpl.margin_mm), right: marginStr(tpl.margin_mm) },
-      });
-
+      const pdfBuffer = await renderHtmlToPdf(browser, finalHtml, fmt, margin, singleHfOpts);
       const safeName = tpl.name.replace(/[^a-z0-9]/gi, '_');
       res.set({
         'Content-Type': 'application/pdf',
         'Content-Disposition': `inline; filename="${safeName}.pdf"`,
         'Content-Length': pdfBuffer.length,
       });
-      res.send(Buffer.from(pdfBuffer));
+      res.send(pdfBuffer);
     } finally {
       await browser.close().catch(() => {});
     }

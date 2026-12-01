@@ -560,6 +560,11 @@ const PdfStudio: React.FC<Props> = ({ onBack, onOpenFetchDoc }) => {
 
     const payload: any = { templates: templateEntries };
     if (Object.keys(sharedData).length > 0) payload.shared_data = sharedData;
+    // Include project-level header/footer config if enabled
+    const spHdr = spDetail.project?.header_config as HFConfig | null | undefined;
+    const spFtr = spDetail.project?.footer_config as HFConfig | null | undefined;
+    if (spHdr?.enabled) payload.header_config = spHdr;
+    if (spFtr?.enabled) payload.footer_config = spFtr;
     setSpPayload(JSON.stringify(payload, null, 2));
     setSpDebugResult(null);
     setSpDebugError('');

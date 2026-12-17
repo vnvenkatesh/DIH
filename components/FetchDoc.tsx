@@ -201,7 +201,7 @@ const PROFILES_STORAGE_KEY = 'dih_fetchdoc_profiles';
 
 type UiEntry = { id: string; enabled: boolean; key: string; value: string };
 type AuthMode = 'none' | 'bearer' | 'basic';
-type BodyMode = 'none' | 'json' | 'raw' | 'form-urlencoded';
+type BodyMode = 'none' | 'json' | 'raw' | 'form-urlencoded' | 'binary-file';
 type HttpMethod = 'GET' | 'POST';
 type RequestTab = 'params' | 'auth' | 'headers' | 'body';
 
@@ -220,6 +220,7 @@ type State = {
     jsonBody: string;
     rawBody: string;
     rawContentType: string;
+    fileBodyContentType: string;
     validationError?: string;
     rdiDismissedFor?: string;
     rdiConversionWarnings?: string[];
@@ -242,6 +243,7 @@ type SavedProfile = {
     jsonBody: string;
     rawBody: string;
     rawContentType: string;
+    fileBodyContentType: string;
 };
 
 type Action =
@@ -256,6 +258,7 @@ type Action =
     | { type: 'set-json-body'; value: string }
     | { type: 'set-raw-body'; value: string }
     | { type: 'set-raw-content-type'; value: string }
+    | { type: 'set-file-body-content-type'; value: string }
     | { type: 'set-validation-error'; value?: string }
     | { type: 'entry-update'; collection: 'query' | 'headers' | 'formEntries'; id: string; patch: Partial<UiEntry> }
     | { type: 'entry-add'; collection: 'query' | 'headers' | 'formEntries' }
@@ -285,6 +288,7 @@ const initialState: State = {
     jsonBody: '{\n  \n}',
     rawBody: '',
     rawContentType: 'text/plain',
+    fileBodyContentType: 'application/octet-stream',
 };
 
 function reducer(state: State, action: Action): State {
@@ -300,6 +304,7 @@ function reducer(state: State, action: Action): State {
         case 'set-json-body': return { ...state, jsonBody: action.value };
         case 'set-raw-body': return { ...state, rawBody: action.value };
         case 'set-raw-content-type': return { ...state, rawContentType: action.value };
+        case 'set-file-body-content-type': return { ...state, fileBodyContentType: action.value };
         case 'set-validation-error': return { ...state, validationError: action.value };
         case 'entry-update': return {
             ...state,
@@ -345,6 +350,7 @@ function reducer(state: State, action: Action): State {
                 jsonBody: p.jsonBody,
                 rawBody: p.rawBody,
                 rawContentType: p.rawContentType,
+                fileBodyContentType: p.fileBodyContentType ?? 'application/octet-stream',
                 rdiDismissedFor: undefined,
                 rdiConversionWarnings: undefined,
                 validationError: undefined,
@@ -793,6 +799,8 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
     const timerRef = useRef<number | null>(null);
     const pdfObjectUrlRef = useRef<string | null>(null);
     const pdfBlockUrlRef = useRef<string | null>(null);
+    const [fileBody, setFileBody] = useState<File | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     // Seed state when navigated-to from another tool (e.g. PdfStudio "Fetch Doc" button).
     // Uses a composite key to detect a genuine new navigation vs re-render.
@@ -845,6 +853,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
         jsonBody: state.jsonBody,
         rawBody: state.rawBody,
         rawContentType: state.rawContentType,
+        fileBodyContentType: state.fileBodyContentType,
     }), [state]);
 
     const saveProfile = useCallback(() => {
@@ -915,6 +924,35 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
 
         timerRef.current = window.setInterval(() => setElapsed(Date.now() - startMs), 100);
 
+        // For binary-file mode, read the file as base64 before building the payload
+        let fileBase64: string | undefined;
+        if (state.bodyMode === 'binary-file' && fileBody) {
+            try {
+                fileBase64 = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const result = reader.result as string;
+                        // Strip the data-URL prefix (data:...;base64,) to get raw base64
+                        const comma = result.indexOf(',');
+                        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+                    };
+                    reader.onerror = () => reject(new Error('Failed to read file'));
+                    reader.readAsDataURL(fileBody);
+                });
+            } catch (err: any) {
+                if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
+                setIsLoading(false);
+                setResponse({
+                    status: 'error',
+                    message: err.message ?? 'Failed to read file.',
+                    details: { stage: 'client-file-read' },
+                    receivedAt: new Date().toISOString(),
+                });
+                setActiveRespTab('details');
+                return;
+            }
+        }
+
         const payload = {
             method: state.method,
             url,
@@ -925,7 +963,9 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                 : state.authMode === 'basic'
                 ? { type: 'basic', username: state.basicUsername, password: state.basicPassword }
                 : { type: 'none' },
-            body: state.bodyMode === 'json'
+            body: state.bodyMode === 'binary-file'
+                ? { mode: 'binary-file', base64: fileBase64 ?? '', contentType: state.fileBodyContentType }
+                : state.bodyMode === 'json'
                 ? { mode: 'json', value: state.jsonBody }
                 : state.bodyMode === 'raw'
                 ? { mode: 'raw', value: state.rawBody, contentType: state.rawContentType }
@@ -1019,7 +1059,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
             setIsLoading(false);
             abortRef.current = null;
         }
-    }, [state, token]);
+    }, [state, token, fileBody]);
 
     const handleCancel = () => {
         if (abortRef.current) abortRef.current.abort();
@@ -1033,6 +1073,8 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
         if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
         if (pdfObjectUrlRef.current) { URL.revokeObjectURL(pdfObjectUrlRef.current); pdfObjectUrlRef.current = null; }
         dispatch({ type: 'reset' });
+        setFileBody(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
         setResponse({ status: 'idle' });
         setIsLoading(false);
         setElapsed(0);
@@ -1166,6 +1208,7 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
         { value: 'json', label: 'JSON' },
         { value: 'raw', label: 'Raw text' },
         { value: 'form-urlencoded', label: 'Form URL-encoded' },
+        { value: 'binary-file', label: 'Binary file (octet-stream)' },
     ];
 
     const inputCls = 'w-full px-3 py-1.5 text-sm rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-mono placeholder-slate-400 focus:outline-none focus:border-indigo-400';
@@ -1553,6 +1596,75 @@ const FetchDoc: React.FC<FetchDocProps> = ({ initialUrl, initialBearerToken, ini
                                         onRemove={id => dispatch({ type: 'entry-remove', collection: 'formEntries', id })}
                                         onUpdate={(id, patch) => dispatch({ type: 'entry-update', collection: 'formEntries', id, patch })}
                                     />
+                                )}
+                                {state.bodyMode === 'binary-file' && (
+                                    <div className="space-y-3">
+                                        {state.method === 'GET' && (
+                                            <p className="text-xs text-amber-600 dark:text-amber-400">GET requests do not send a body. Switch to POST.</p>
+                                        )}
+                                        <div>
+                                            <label className={labelCls}>Content Type</label>
+                                            <input
+                                                value={state.fileBodyContentType}
+                                                onChange={e => dispatch({ type: 'set-file-body-content-type', value: e.target.value })}
+                                                className={inputCls}
+                                                spellCheck={false}
+                                                placeholder="application/octet-stream"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className={labelCls}>File</label>
+                                            <input
+                                                ref={fileInputRef}
+                                                type="file"
+                                                className="hidden"
+                                                onChange={e => {
+                                                    const f = e.target.files?.[0] ?? null;
+                                                    setFileBody(f);
+                                                    if (f) {
+                                                        const detected = f.type || 'application/octet-stream';
+                                                        if (!state.fileBodyContentType || state.fileBodyContentType === 'application/octet-stream') {
+                                                            dispatch({ type: 'set-file-body-content-type', value: detected });
+                                                        }
+                                                    }
+                                                }}
+                                            />
+                                            {fileBody ? (
+                                                <div className="flex items-center gap-2 px-3 py-2.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900/50">
+                                                    <svg className="w-4 h-4 text-indigo-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                                                        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
+                                                    </svg>
+                                                    <div className="flex-1 min-w-0">
+                                                        <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">{fileBody.name}</p>
+                                                        <p className="text-xs text-slate-400 dark:text-slate-500">{formatSize(fileBody.size)}</p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setFileBody(null); if (fileInputRef.current) fileInputRef.current.value = ''; }}
+                                                        className="flex-shrink-0 text-slate-400 hover:text-red-500 transition-colors p-0.5"
+                                                        title="Remove file"
+                                                    >
+                                                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                                                        </svg>
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => fileInputRef.current?.click()}
+                                                    className="w-full px-3 py-5 rounded border-2 border-dashed border-slate-300 dark:border-slate-600 text-xs text-slate-400 hover:border-indigo-400 hover:text-indigo-500 dark:hover:border-indigo-500 dark:hover:text-indigo-400 transition-colors text-center"
+                                                >
+                                                    Click to select a file
+                                                </button>
+                                            )}
+                                        </div>
+                                        {fileBody && fileBody.size > 3 * 1024 * 1024 && (
+                                            <p className="text-xs text-amber-600 dark:text-amber-400">
+                                                Large file ({formatSize(fileBody.size)}): base64-encoded payload may exceed Vercel's 4.5 MB request limit. Run locally for files over ~3 MB.
+                                            </p>
+                                        )}
+                                    </div>
                                 )}
                             </div>
                         )}

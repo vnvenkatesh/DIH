@@ -48,7 +48,7 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
         }
 
         const bodyObj = (body ?? { mode: 'none' }) as Record<string, any>;
-        let requestBody: string | undefined;
+        let requestBody: string | Buffer | undefined;
         if (method !== 'GET' && method !== 'HEAD' && bodyObj.mode !== 'none') {
             if (bodyObj.mode === 'json') {
                 requestBody = bodyObj.value;
@@ -63,6 +63,11 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
                 }
                 requestBody = params.toString();
                 if (!requestHeaders['content-type']) requestHeaders['content-type'] = 'application/x-www-form-urlencoded';
+            } else if (bodyObj.mode === 'binary-file' && bodyObj.base64) {
+                requestBody = Buffer.from(bodyObj.base64 as string, 'base64');
+                if (!requestHeaders['content-type']) {
+                    requestHeaders['content-type'] = (bodyObj.contentType as string) || 'application/octet-stream';
+                }
             }
         }
 
@@ -79,13 +84,16 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
             }
         }
         const BODY_PREVIEW_MAX = 4000;
+        const bodyIsBuffer = Buffer.isBuffer(requestBody);
         const requestEcho = {
             method,
             url: targetUrl.toString(),
             headers: maskedRequestHeaders,
-            bodySize: requestBody !== undefined ? Buffer.byteLength(requestBody) : 0,
-            bodyPreview: requestBody !== undefined ? requestBody.slice(0, BODY_PREVIEW_MAX) : undefined,
-            bodyTruncated: requestBody !== undefined && requestBody.length > BODY_PREVIEW_MAX,
+            bodySize: requestBody !== undefined ? (bodyIsBuffer ? (requestBody as Buffer).length : Buffer.byteLength(requestBody as string)) : 0,
+            bodyPreview: requestBody !== undefined
+                ? (bodyIsBuffer ? `(binary data, ${(requestBody as Buffer).length} bytes)` : (requestBody as string).slice(0, BODY_PREVIEW_MAX))
+                : undefined,
+            bodyTruncated: requestBody !== undefined && !bodyIsBuffer && (requestBody as string).length > BODY_PREVIEW_MAX,
         };
 
         const errorHint = (code?: string, message?: string): string | undefined => {
@@ -113,7 +121,7 @@ router.post('/', requireAuth as any, async (req: AuthRequest, res) => {
                 headers: requestHeaders,
                 signal: abortController.signal,
             };
-            if (requestBody !== undefined) fetchOptions.body = requestBody;
+            if (requestBody !== undefined) fetchOptions.body = requestBody as BodyInit;
 
             const upstream = await fetch(targetUrl.toString(), fetchOptions);
             const ttfbMs = Date.now() - startTime;

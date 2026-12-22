@@ -198,7 +198,7 @@ const FLOWS: FlowDef[] = [
       { id: 'generate-xml-bundles',title: 'Generate XML Bundles',    description: 'Produces a minimal set of XML documents that together cover all test cases, strictly conforming to the XSD.' },
       {
         id: 'output-validator', title: 'Output Validator', optional: true,
-        description: 'Upload the generated PDF output to validate it against the XML bundles and test cases.',
+        description: 'Upload the generated PDF and validate it against the XML bundle it was rendered from and that bundle\'s test cases.',
         requiresMidInput: {
           id: 'validatorPdfFile', label: 'Generated Output PDF', accept: '.pdf',
           hint: 'Upload the PDF produced by your document system. Flow pauses here — skip if you prefer to validate separately in the Output Validator tool.',
@@ -332,9 +332,9 @@ const FLOW_RUNNERS: Record<string, Record<string, StepRunner>> = {
       const { xmlBundles } = await generateBundlesForFlow(xsdContent, serializeTestCasesForBundles(testCases));
       return { xmlBundles };
     },
-    'output-validator': async (shared) => {
-      // Handoff step: PDF is available in shared.validatorPdfFile
-      // Deep integration requires PdfValidator props API — extend here when ready
+    'output-validator': async () => {
+      // Validation itself is run from the result panel (FlowValidatorPanel) so the user can
+      // pick which bundle the uploaded PDF was rendered from and choose deterministic/AI mode.
       return { validatorReady: true };
     },
   },
@@ -375,6 +375,110 @@ const FLOW_RUNNERS: Record<string, Record<string, StepRunner>> = {
       return { comparisonResult };
     },
   },
+};
+
+// ── Output Validator panel (runs the PDF Validator route) ────────────────────
+
+function csvCell(v: string): string { return `"${(v ?? '').replace(/"/g, '""')}"`; }
+
+// Test cases in the exact column format /v1/pdf-validator expects, limited to one bundle's IDs.
+function testCasesCsvForBundle(testCases: TestCase[], bundle: MockedXmlBundle): string {
+  const header = ['Test Case ID', 'Field / Section', 'Category', 'Test Description', 'Input Data', 'Expected Result', 'Priority'];
+  const ids = new Set(bundle.testCaseIds);
+  const rows = testCases
+    .map((tc, i) => ({ tc, id: `TC-${String(i + 1).padStart(3, '0')}` }))
+    .filter(r => ids.size === 0 || ids.has(r.id))
+    .map(({ tc, id }) => [id, tc.fieldSection, tc.category, tc.testDescription, tc.inputData, tc.expectedResult, tc.priority].map(csvCell).join(','));
+  return [header.map(csvCell).join(','), ...rows].join('\n');
+}
+
+const FlowValidatorPanel: React.FC<{ shared: SharedData }> = ({ shared }) => {
+  const bundles   = (shared.xmlBundles ?? []) as MockedXmlBundle[];
+  const testCases = (shared.testCases ?? []) as TestCase[];
+  const pdfFile   = shared.validatorPdfFile as File | undefined;
+  const [bundleIdx, setBundleIdx] = useState(0);
+  const [useAI, setUseAI]   = useState(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError]   = useState('');
+  const [report, setReport] = useState<{ summary: any; results: any[] } | null>(null);
+
+  const run = async () => {
+    if (!pdfFile || !bundles[bundleIdx]) return;
+    setRunning(true); setError(''); setReport(null);
+    try {
+      const token = JSON.parse(localStorage.getItem('dih_auth') ?? 'null')?.token;
+      const settings = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? '{}');
+      const fd = new FormData();
+      fd.append('pdf', pdfFile);
+      fd.append('data', new File([bundles[bundleIdx].xmlContent], `bundle-${bundleIdx + 1}.xml`, { type: 'application/xml' }));
+      fd.append('testcases', new File([testCasesCsvForBundle(testCases, bundles[bundleIdx])], 'test-cases.csv', { type: 'text/csv' }));
+      fd.append('mode', useAI ? 'ai' : 'deterministic');
+      fd.append('provider', settings.llmProvider ?? 'gemini');
+      fd.append('includeDocAnalysis', 'false');
+      const resp = await fetch('/v1/pdf-validator/validate', {
+        method: 'POST', body: fd, headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data?.error ?? resp.statusText);
+      setReport({ summary: data.summary, results: data.results });
+    } catch (e: any) {
+      setError(e?.message ?? 'Validation failed');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const failed = report?.results.filter(r => r.status === 'FAIL') ?? [];
+  const reportCsv = () => report
+    ? [['Test Case ID', 'Field', 'Category', 'Status', 'Reason'].map(csvCell).join(','),
+       ...report.results.map(r => [r.id, r.field, r.category, r.status, r.reason].map(c => csvCell(String(c ?? ''))).join(','))].join('\n')
+    : '';
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-slate-600 dark:text-slate-300">
+        Validate <span className="font-medium">{pdfFile?.name ?? 'the uploaded PDF'}</span> against the XML bundle it was rendered from
+        and that bundle's test cases.
+      </p>
+      <div className="flex flex-wrap items-end gap-3 text-xs">
+        <label className="flex flex-col gap-1 text-slate-600 dark:text-slate-300">
+          PDF was generated from
+          <select value={bundleIdx} onChange={e => { setBundleIdx(Number(e.target.value)); setReport(null); }}
+            className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700">
+            {bundles.map((b, i) => <option key={i} value={i}>Bundle {i + 1} — {b.testCaseIds.length} test cases</option>)}
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 pb-1.5">
+          <input type="checkbox" checked={useAI} onChange={e => setUseAI(e.target.checked)} /> Use AI validation (uses API credits)
+        </label>
+        <button onClick={run} disabled={running || !pdfFile || bundles.length === 0}
+          className="px-3 py-1.5 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50">
+          {running ? 'Validating…' : report ? 'Re-run' : 'Run validation'}
+        </button>
+      </div>
+      {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+      {report && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="px-2 py-0.5 rounded-full bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300 font-medium">Passed {report.summary.passed}</span>
+            <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 font-medium">Failed {report.summary.failed}</span>
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300 font-medium">N/A {report.summary.na}</span>
+            <button onClick={() => downloadText(reportCsv(), 'text/csv', 'flow-validation-report.csv')}
+              className="ml-auto px-2 py-1 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 transition-colors">
+              Download report CSV
+            </button>
+          </div>
+          {failed.slice(0, 5).map(r => (
+            <div key={r.id} className="text-xs bg-red-50 dark:bg-red-900/20 rounded p-2 text-slate-600 dark:text-slate-300">
+              <span className="font-medium text-red-700 dark:text-red-300">{r.id}</span> {r.field} — {r.reason}
+            </div>
+          ))}
+          {failed.length > 5 && <p className="text-xs text-slate-400">…and {failed.length - 5} more failures (see CSV)</p>}
+          <p className="text-xs text-slate-400">For the highlighted PDF viewer and annotated export, use the Output Validator tool.</p>
+        </div>
+      )}
+    </div>
+  );
 };
 
 // ── Step Result Renderer ──────────────────────────────────────────────────────
@@ -443,21 +547,7 @@ function renderStepResult(flowId: string, stepId: string, _result: any, shared: 
       );
     }
     if (stepId === 'output-validator') {
-      const bundles = (shared.xmlBundles ?? []) as MockedXmlBundle[];
-      return (
-        <div className="space-y-2">
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Download the XML bundles below, then open the <span className="font-semibold">Output Validator</span> tool and upload your PDF alongside them to complete validation.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {bundles.map((b, i) => (
-              <button key={i} onClick={() => downloadText(b.xmlContent, 'application/xml', `bundle-${i + 1}.xml`)} className="text-xs px-2 py-1 rounded bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 transition-colors">
-                Bundle {i + 1}
-              </button>
-            ))}
-          </div>
-        </div>
-      );
+      return <FlowValidatorPanel shared={shared} />;
     }
   }
 

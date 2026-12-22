@@ -4,6 +4,7 @@ import { AccessibilityResult, AccessibilityCriterion } from '../types';
 import { scoreAccessibility } from '../services/llmService';
 import FileUploader from './FileUploader';
 import Loader from './Loader';
+import SaveToProjectButton from './SaveToProjectButton';
 import { PdfFileIcon } from './icons/PdfFileIcon';
 
 // ── Score Gauge ────────────────────────────────────────────────────────────
@@ -239,6 +240,14 @@ const AccessibilityScorer: React.FC = () => {
                         >
                             Run Accessibility Check
                         </button>
+                        {result && (
+                            <SaveToProjectButton
+                                accelerator="Accessibility Check"
+                                title={`Accessibility Check - ${file.name}`}
+                                summary={`Score ${result.overallScore}, grade ${result.grade}, ${result.criticalIssues} critical / ${result.majorIssues} major / ${result.minorIssues} minor issues`}
+                                getPayload={() => ({ ...result, pdfMeta })}
+                            />
+                        )}
                         {result && (
                             <button onClick={handleReset} className="px-4 py-2 text-sm font-semibold text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-600 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
                                 Check another document

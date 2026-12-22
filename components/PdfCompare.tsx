@@ -1,5 +1,6 @@
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import SaveToProjectButton from './SaveToProjectButton';
 import * as pdfjsLib from 'pdfjs-dist';
 import { ComparisonDifference, Highlight } from '../types';
 import { performSemanticComparison } from '../services/llmService';
@@ -105,6 +106,15 @@ const highlightBgClass = (kind: Highlight['highlightKind']): string => {
         case 'pixel-diff':        return 'bg-purple-500/30';
         default:                  return 'bg-yellow-500/30';
     }
+};
+
+// Flattens a React tooltip node to plain text (used only for Save to Project snapshots).
+const nodeToText = (n: any, depth = 0): string => {
+    if (n == null || typeof n === 'boolean' || depth > 12) return '';
+    if (typeof n === 'string' || typeof n === 'number') return String(n);
+    if (Array.isArray(n)) return n.map(c => nodeToText(c, depth + 1)).join(' ');
+    if (n.props) return nodeToText(n.props.children, depth + 1);
+    return '';
 };
 
 const PdfPages: React.FC<{
@@ -865,6 +875,26 @@ const PdfCompare: React.FC<PdfCompareProps> = ({ initialFiles, onInitialFilesCon
                                 </div>
                             
                                 <div className="flex items-center gap-2">
+                                    <SaveToProjectButton
+                                        accelerator="PDF AI Compare"
+                                        title={`PDF AI Compare — ${pdfFileA?.name ?? 'A'} vs ${pdfFileB?.name ?? 'B'} (${totalDifferences} differences)`}
+                                        summary={`${comparisonMode} mode, ${totalDifferences} differences on ${results.length} pages`}
+                                        disabled={!results || totalDifferences === 0}
+                                        getPayload={() => ({
+                                            fileA: pdfFileA?.name, fileB: pdfFileB?.name,
+                                            mode: comparisonMode,
+                                            depth: comparisonMode === 'exact' ? exactDiffMode : undefined,
+                                            totalDifferences,
+                                            differences: results.flatMap(pr => pr.highlightsA.map((hA, i) => {
+                                                const hB = pr.highlightsB[i];
+                                                return {
+                                                    page: pr.page,
+                                                    kind: hA.highlightKind ?? hB?.highlightKind,
+                                                    detail: (nodeToText(hB?.tooltipContent) || nodeToText(hA.tooltipContent)).slice(0, 1500),
+                                                };
+                                            })).slice(0, 500),
+                                        })}
+                                    />
                                     <span className="text-sm text-slate-600 dark:text-slate-300 whitespace-nowrap">
                                         {currentDifferenceIndex !== null ? `${currentDifferenceIndex + 1} of ` : ''} 
                                         {totalDifferences} difference{totalDifferences === 1 ? '' : 's'}

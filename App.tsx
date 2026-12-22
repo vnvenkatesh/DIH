@@ -29,6 +29,7 @@ import TestCaseIcon from './components/icons/TestCaseIcon';
 import GhostDraftGenerator from './components/GhostDraftGenerator';
 import PdfValidator from './components/PdfValidator';
 import Base64Convert from './components/Base64Convert';
+import PiiRedactor from './components/PiiRedactor';
 import Flow from './components/Flow';
 import FetchDoc from './components/FetchDoc';
 import Projects from './components/Projects';
@@ -42,7 +43,7 @@ import { useAuth } from './contexts/AuthContext';
 import { useSettings } from './contexts/SettingsContext';
 import type { Theme, LLMProvider } from './contexts/SettingsContext';
 
-type Tool = 'home' | 'projects' | 'projectWorkspace' | 'flow' | 'fetchDoc' | 'syntheticDataGenerator' | 'xpathExtractor' | 'dataMappingGenerator' | 'pdfCompare' | 'pdfVisualCompare' | 'cluster' | 'layoutRecommendation' | 'apiDocs' | 'accessibilityScorer' | 'templateAnalyser' | 'businessRulesExtractor' | 'testCaseGenerator' | 'ghostDraftGenerator' | 'pdfValidator' | 'base64Convert' | 'pdfStudio' | 'settings' | 'help';
+type Tool = 'home' | 'projects' | 'projectWorkspace' | 'flow' | 'fetchDoc' | 'syntheticDataGenerator' | 'xpathExtractor' | 'dataMappingGenerator' | 'pdfCompare' | 'pdfVisualCompare' | 'cluster' | 'layoutRecommendation' | 'apiDocs' | 'accessibilityScorer' | 'templateAnalyser' | 'businessRulesExtractor' | 'testCaseGenerator' | 'ghostDraftGenerator' | 'pdfValidator' | 'base64Convert' | 'piiRedactor' | 'pdfStudio' | 'settings' | 'help';
 
 interface NavItem {
   tool: Tool;
@@ -81,7 +82,7 @@ const ACCELERATOR_TOOLS: Tool[] = [
 ];
 
 // Tools that should NOT show the LLM warning banner
-const NO_LLM_TOOLS: Tool[] = ['home', 'projects', 'projectWorkspace', 'settings', 'help', 'apiDocs', 'base64Convert', 'pdfStudio'];
+const NO_LLM_TOOLS: Tool[] = ['home', 'projects', 'projectWorkspace', 'settings', 'help', 'apiDocs', 'base64Convert', 'piiRedactor', 'pdfStudio'];
 
 const App: React.FC = () => {
   const { user, logout, isLoading } = useAuth();
@@ -178,17 +179,6 @@ const App: React.FC = () => {
     },
     { tool: 'cluster', label: 'Cluster', description: 'Group similar PDFs', icon: <Squares2X2Icon className="w-5 h-5" /> },
     { tool: 'pdfCompare', label: 'PDF AI Compare', description: 'AI-powered semantic diff', icon: <ArrowsRightLeftIcon className="w-5 h-5" /> },
-    {
-      tool: 'pdfVisualCompare',
-      label: 'PDF Visual Compare',
-      description: 'Visual page diff, no AI',
-      icon: (
-        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178z" />
-          <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-        </svg>
-      ),
-    },
     { tool: 'dataMappingGenerator', label: 'Dynamic Fields', description: 'Map fields to XSD schema', icon: <LinkIcon className="w-5 h-5" /> },
     { tool: 'businessRulesExtractor', label: 'Business Rules', description: 'Extract rules from form specs', icon: <ClipboardRulesIcon className="w-5 h-5" /> },
     {
@@ -213,8 +203,30 @@ const App: React.FC = () => {
         },
       ],
     },
-    { tool: 'testCaseGenerator', label: 'Test Cases', description: 'Generate test suite from rules CSV', icon: <TestCaseIcon className="w-5 h-5" /> },
-    { tool: 'syntheticDataGenerator', label: 'Test Data', description: 'Generate data from XSD', icon: <DocumentTextIcon className="w-5 h-5" /> },
+    {
+      type: 'group' as const,
+      label: 'Quality Check',
+      icon: (
+        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      ),
+      children: [
+        {
+          tool: 'pdfVisualCompare' as Tool,
+          label: 'PDF Visual Compare',
+          description: 'Visual page diff, no AI',
+          icon: (
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178z" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          ),
+        },
+        { tool: 'testCaseGenerator' as Tool, label: 'Test Cases', description: 'Generate test suite from rules CSV', icon: <TestCaseIcon className="w-5 h-5" /> },
+        { tool: 'syntheticDataGenerator' as Tool, label: 'Test Data', description: 'Generate data from XSD', icon: <DocumentTextIcon className="w-5 h-5" /> },
+      ],
+    },
     {
       tool: 'pdfValidator',
       label: 'Output Validator',
@@ -258,6 +270,16 @@ const App: React.FC = () => {
           icon: (
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="m6.75 7.5 3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z" />
+            </svg>
+          ),
+        },
+        {
+          tool: 'piiRedactor' as Tool,
+          label: 'PII Detector & Redactor',
+          description: 'Find and redact personal data in PDFs',
+          icon: (
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
             </svg>
           ),
         },
@@ -644,6 +666,9 @@ const App: React.FC = () => {
           </div>
           <div className={activeTool === 'base64Convert' ? '' : 'hidden'}>
             <Base64Convert />
+          </div>
+          <div className={activeTool === 'piiRedactor' ? '' : 'hidden'}>
+            <PiiRedactor />
           </div>
           <div className={activeTool === 'apiDocs' ? '' : 'hidden'}>
             <ApiDocs />

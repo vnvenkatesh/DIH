@@ -1,8 +1,14 @@
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
+import SaveToProjectButton from './SaveToProjectButton';
 import * as pdfjsLib from 'pdfjs-dist';
 import { DocumentGroup, ProcessedDocument, ClauseMatch } from '../types';
 import { embedContentBatch } from '../services/clusterEmbedService';
+import {
+    ParagraphClause, ClauseTag, CLAUSE_TAGS,
+    extractPageParagraphs, finalizeParagraphs, detectRepeatedParagraphs,
+} from '../services/clusterParagraphService';
+import { refineClauseTagsWithAI } from '../services/clusterClauseTagService';
 import ToggleSwitch from './ToggleSwitch';
 import { Squares2X2Icon } from './icons/Squares2X2Icon';
 
@@ -91,51 +97,6 @@ function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
     let intersection = 0;
     for (const word of a) if (b.has(word)) intersection++;
     return intersection / (a.size + b.size - intersection);
-}
-
-// Detect clauses that repeat within or across documents.
-// Greedy grouping: each unassigned clause i is compared forward against all
-// unassigned j; first match wins the group. Includes same-document repeats.
-// frequency = % of total uploaded docs that contain the clause (≥ 1 instance).
-function detectRepeatedClauses(processedDocs: ProcessedDocument[]): ClauseMatch[] {
-    const corpus: Array<{ docIndex: number; text: string; tokens: Set<string> }> = [];
-    for (let d = 0; d < processedDocs.length; d++) {
-        for (const clause of extractClauses(processedDocs[d].text)) {
-            corpus.push({ docIndex: d, text: clause, tokens: tokenize(clause) });
-        }
-    }
-
-    const assigned = new Set<number>();
-    const matches: ClauseMatch[] = [];
-
-    for (let i = 0; i < corpus.length; i++) {
-        if (assigned.has(i)) continue;
-        assigned.add(i);
-        const group: number[] = [i];
-        for (let j = i + 1; j < corpus.length; j++) {
-            if (assigned.has(j)) continue;
-            if (jaccardSimilarity(corpus[i].tokens, corpus[j].tokens) >= CLAUSE_JACCARD_THRESHOLD) {
-                group.push(j);
-                assigned.add(j);
-            }
-        }
-        if (group.length < 2) continue;
-
-        const occMap = new Map<string, number>();
-        for (const idx of group) {
-            const name = processedDocs[corpus[idx].docIndex].file.name;
-            occMap.set(name, (occMap.get(name) ?? 0) + 1);
-        }
-        const docCount = occMap.size;
-        matches.push({
-            text: corpus[i].text,
-            occurrences: Array.from(occMap.entries()).map(([documentName, count]) => ({ documentName, count })),
-            totalCount: group.length,
-            frequency: Math.round((docCount / processedDocs.length) * 100),
-        });
-    }
-
-    return matches.sort((a, b) => b.totalCount - a.totalCount);
 }
 
 // For each group, find clauses that appear in one doc of the group but not
@@ -278,14 +239,15 @@ function triggerDownload(blob: Blob, filename: string): void {
 }
 
 function exportClausesCSV(clauses: ClauseMatch[]): void {
-    const header = ['"#"', '"Clause (preview)"', '"Total Occurrences"', '"% of Documents"', '"Documents"'];
+    const header = ['"#"', '"Clause"', '"Tags"', '"Total Occurrences"', '"% of Documents"', '"Documents"'];
     const rows = clauses.map((c, i) => {
-        const preview = c.text.replace(/"/g, '""').slice(0, 300);
+        const preview = c.text.replace(/"/g, '""');
+        const tags = ((c as Partial<ParagraphClause>).tags ?? []).join('; ') || 'General';
         const docs = c.occurrences
             .map(o => (o.count > 1 ? `${o.documentName} (×${o.count})` : o.documentName))
             .join('; ')
             .replace(/"/g, '""');
-        return [`${i + 1}`, `"${preview}"`, `${c.totalCount}`, `${c.frequency}`, `"${docs}"`];
+        return [`${i + 1}`, `"${preview}"`, `"${tags}"`, `${c.totalCount}`, `${c.frequency}`, `"${docs}"`];
     });
     const csv = [header, ...rows].map(r => r.join(',')).join('\r\n');
     // BOM prepended so Excel opens the file with correct UTF-8 encoding.
@@ -293,8 +255,8 @@ function exportClausesCSV(clauses: ClauseMatch[]): void {
 }
 
 function exportMasterDocument(clauses: ClauseMatch[], totalDocs: number, docNames: string[]): void {
-    // Sort by frequency descending so the most universal clauses lead the document.
-    const sorted = [...clauses].sort((a, b) => b.frequency - a.frequency);
+    // Keep the order the user is viewing (sorted/filtered).
+    const sorted = [...clauses];
 
     const tocItems = sorted
         .map((c, i) => `<li><a href="#c${i + 1}">${escapeHtml(c.text.slice(0, 90))}${c.text.length > 90 ? '…' : ''}</a> — ${c.frequency}% of docs</li>`)
@@ -347,7 +309,7 @@ function exportMasterDocument(clauses: ClauseMatch[], totalDocs: number, docName
 <div class="meta">
   Generated from <strong>${totalDocs} document${totalDocs !== 1 ? 's' : ''}</strong> &bull;
   <strong>${sorted.length} repeated clause${sorted.length !== 1 ? 's' : ''}</strong> &bull;
-  Sorted by frequency (most common first)<br>
+  In the order shown in the app<br>
   <em>Source files: ${escapeHtml(docNames.join(', '))}</em>
 </div>
 <div class="toc"><h2>Table of Contents</h2><ol>${tocItems}</ol></div>
@@ -445,9 +407,17 @@ const GroupCard: React.FC<{
     );
 };
 
-const ClauseCard: React.FC<{ match: ClauseMatch }> = ({ match }) => {
+const TAG_STYLES: Record<ClauseTag, string> = {
+    Legal:       'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700',
+    Proprietary: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-900/30 dark:text-purple-300 dark:border-purple-700',
+    Privacy:     'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-900/30 dark:text-teal-300 dark:border-teal-700',
+    Financial:   'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700',
+    Regulatory:  'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-900/30 dark:text-orange-300 dark:border-orange-700',
+};
+
+const ClauseCard: React.FC<{ match: ParagraphClause }> = ({ match }) => {
     const [expanded, setExpanded] = useState(false);
-    const PREVIEW_LEN = 220;
+    const PREVIEW_LEN = 400;
     const isLong = match.text.length > PREVIEW_LEN;
     const displayText = expanded || !isLong ? match.text : match.text.slice(0, PREVIEW_LEN) + '…';
 
@@ -480,6 +450,15 @@ const ClauseCard: React.FC<{ match: ClauseMatch }> = ({ match }) => {
                 </span>
             </div>
 
+            {/* Tags */}
+            <div className="flex flex-wrap gap-1.5 mb-2">
+                {match.tags.length === 0
+                    ? <span className="text-xs px-2 py-0.5 rounded-full border bg-slate-100 text-slate-500 border-slate-300 dark:bg-slate-700 dark:text-slate-400 dark:border-slate-600">General</span>
+                    : match.tags.map(t => (
+                        <span key={t} className={`text-xs font-medium px-2 py-0.5 rounded-full border ${TAG_STYLES[t]}`}>{t}</span>
+                    ))}
+            </div>
+
             {/* Frequency heatmap bar */}
             <div className="w-full h-2 bg-slate-200 dark:bg-slate-600 rounded-full overflow-hidden mb-3">
                 <div className={`h-full ${barColor} rounded-full transition-all`} style={{ width: `${match.frequency}%` }} />
@@ -504,7 +483,7 @@ const ClauseCard: React.FC<{ match: ClauseMatch }> = ({ match }) => {
             </div>
 
             {/* Clause text */}
-            <div className="text-sm text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-600 leading-relaxed font-mono">
+            <div className="text-sm text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-600 leading-relaxed">
                 {displayText}
                 {isLong && (
                     <button
@@ -536,6 +515,7 @@ interface ComplexityResult {
 
 interface ProcessedDocumentWithComplexity extends ProcessedDocument {
     complexity: ComplexityResult;
+    paragraphs: string[];   // complete paragraphs (original case) for repeated-clause detection
 }
 
 const TIER_ORDER: ComplexityTier[] = ['Static', 'Simple', 'Medium', 'Complex', 'Very Complex'];
@@ -579,15 +559,161 @@ function scoreComplexity(text: string, pageCount: number): ComplexityResult {
     const bareLogic = Math.floor((text.match(/\bif\b|\bunless\b|\bexcept\b|\botherwise\b/g) ?? []).length / 3);
     const logicScore = Math.min(formalLogic + bareLogic, 20);
 
-    // ── Tier assignment ───────────────────────────────────────────────────────
-    let tier: ComplexityTier;
-    if      (fieldCount === 0  && tableScore === 0  && logicScore <= 1)  tier = 'Static';
-    else if (fieldCount <= 5   && pageCount  <= 3   && tableScore <= 1  && logicScore <= 2)  tier = 'Simple';
-    else if (fieldCount <= 15  && pageCount  <= 10  && tableScore <= 4  && logicScore <= 6)  tier = 'Medium';
-    else if (fieldCount <= 30  && pageCount  <= 20  && tableScore <= 8  && logicScore <= 12) tier = 'Complex';
-    else tier = 'Very Complex';
-
+    const tier = assignTier({ fieldCount, pageCount, tableScore, logicScore }, DEFAULT_THRESHOLDS);
     return { tier, fieldCount, pageCount, tableScore, logicScore };
+}
+
+// ─── Configurable tier thresholds ────────────────────────────────────────────
+//
+// Each value is the MAXIMUM a document may have to still qualify for that tier.
+// "Static" (no fields/tables, ≤1 logic signal) and "Very Complex" (anything
+// above the Complex limits) are implicit. Defaults reproduce the original tiers.
+
+type TierKey = 'simple' | 'medium' | 'complex';
+type MetricKey = 'fields' | 'pages' | 'tables' | 'logic';
+type ComplexityThresholds = Record<TierKey, Record<MetricKey, number>>;
+
+const DEFAULT_THRESHOLDS: ComplexityThresholds = {
+    simple:  { fields: 5,  pages: 3,  tables: 1, logic: 2  },
+    medium:  { fields: 15, pages: 10, tables: 4, logic: 6  },
+    complex: { fields: 30, pages: 20, tables: 8, logic: 12 },
+};
+const THRESHOLD_TIERS: { key: TierKey; label: string }[] = [
+    { key: 'simple', label: 'Simple' }, { key: 'medium', label: 'Medium' }, { key: 'complex', label: 'Complex' },
+];
+const THRESHOLD_METRICS: { key: MetricKey; label: string }[] = [
+    { key: 'fields', label: 'Fields' }, { key: 'pages', label: 'Pages' },
+    { key: 'tables', label: 'Table score' }, { key: 'logic', label: 'Logic score' },
+];
+const THRESHOLDS_LS_KEY = 'dih_cluster_complexity';
+
+function assignTier(
+    m: { fieldCount: number; pageCount: number; tableScore: number; logicScore: number },
+    t: ComplexityThresholds,
+): ComplexityTier {
+    const within = (c: Record<MetricKey, number>) =>
+        m.fieldCount <= c.fields && m.pageCount <= c.pages && m.tableScore <= c.tables && m.logicScore <= c.logic;
+    if (m.fieldCount === 0 && m.tableScore === 0 && m.logicScore <= 1) return 'Static';
+    if (within(t.simple))  return 'Simple';
+    if (within(t.medium))  return 'Medium';
+    if (within(t.complex)) return 'Complex';
+    return 'Very Complex';
+}
+
+function parseThresholds(v: any): ComplexityThresholds | null {
+    if (!v || typeof v !== 'object') return null;
+    const out = {} as ComplexityThresholds;
+    for (const { key: t } of THRESHOLD_TIERS) {
+        if (!v[t]) return null;
+        out[t] = {} as Record<MetricKey, number>;
+        for (const { key: m } of THRESHOLD_METRICS) {
+            const n = v[t][m];
+            if (!Number.isInteger(n) || n < 0) return null;
+            out[t][m] = n;
+        }
+    }
+    return out;
+}
+
+function thresholdsEqual(a: ComplexityThresholds, b: ComplexityThresholds): boolean {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function getAuthToken(): string | null {
+    try { return JSON.parse(localStorage.getItem('dih_auth') ?? 'null')?.token ?? null; } catch { return null; }
+}
+
+const ComplexitySettings: React.FC<{
+    thresholds: ComplexityThresholds;
+    onChange: (t: ComplexityThresholds) => void;
+    onReset: () => void;
+    onSaveToAccount: () => void;
+    dbStatus: 'idle' | 'saving' | 'saved' | 'error';
+    dbSaved: boolean;
+}> = ({ thresholds, onChange, onReset, onSaveToAccount, dbStatus, dbSaved }) => {
+    const [open, setOpen] = useState(false);
+    const isDefault = thresholdsEqual(thresholds, DEFAULT_THRESHOLDS);
+    const ordered = THRESHOLD_METRICS.every(({ key: m }) =>
+        thresholds.simple[m] <= thresholds.medium[m] && thresholds.medium[m] <= thresholds.complex[m]);
+
+    const setVal = (t: TierKey, m: MetricKey, raw: string) => {
+        const n = Math.max(0, Math.min(100000, Math.floor(Number(raw) || 0)));
+        onChange({ ...thresholds, [t]: { ...thresholds[t], [m]: n } });
+    };
+
+    return (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm">
+            <button
+                type="button"
+                onClick={() => setOpen(o => !o)}
+                className="w-full flex items-center justify-between px-4 py-3 text-sm font-semibold text-slate-700 dark:text-slate-300"
+            >
+                <span>
+                    Complexity Settings{' '}
+                    <span className="font-normal text-xs text-slate-400">
+                        (optional — {isDefault ? 'using defaults' : 'customised'})
+                    </span>
+                </span>
+                <span className="text-slate-400">{open ? '▲' : '▼'}</span>
+            </button>
+            {open && (
+                <div className="px-4 pb-4 space-y-3">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                        A document gets the lowest tier whose limits it does not exceed on <em>every</em> metric.
+                        Anything above the Complex limits is Very Complex.
+                    </p>
+                    <div className="overflow-x-auto">
+                        <table className="text-sm w-full">
+                            <thead>
+                                <tr className="text-xs text-slate-500 dark:text-slate-400 text-left">
+                                    <th className="py-1 pr-3 font-medium">Max for tier</th>
+                                    {THRESHOLD_METRICS.map(m => <th key={m.key} className="py-1 px-2 font-medium">{m.label}</th>)}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {THRESHOLD_TIERS.map(t => (
+                                    <tr key={t.key}>
+                                        <td className="py-1 pr-3 font-medium text-slate-700 dark:text-slate-300">{t.label}</td>
+                                        {THRESHOLD_METRICS.map(m => (
+                                            <td key={m.key} className="py-1 px-2">
+                                                <input
+                                                    type="number" min={0}
+                                                    value={thresholds[t.key][m.key]}
+                                                    onChange={e => setVal(t.key, m.key, e.target.value)}
+                                                    aria-label={`${t.label} max ${m.label}`}
+                                                    className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100"
+                                                />
+                                            </td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                    {!ordered && (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">
+                            ⚠ Limits should increase from Simple → Medium → Complex; otherwise higher tiers may never be assigned.
+                        </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-3">
+                        <button type="button" onClick={onReset} disabled={isDefault && !dbSaved}
+                            className="text-xs font-semibold px-3 py-1.5 rounded border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40">
+                            Reset to defaults
+                        </button>
+                        <button type="button" onClick={onSaveToAccount} disabled={dbStatus === 'saving' || isDefault}
+                            className="text-xs font-semibold px-3 py-1.5 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40">
+                            {dbStatus === 'saving' ? 'Saving…' : 'Save to my account'}
+                        </button>
+                        <span className="text-xs text-slate-400">
+                            {dbStatus === 'error' ? 'Could not save to account (kept locally).'
+                                : dbSaved ? 'Saved to your account and this browser.'
+                                : 'Saved in this browser automatically.'}
+                        </span>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
 }
 
 // ─── Complexity summary sub-component ────────────────────────────────────────
@@ -672,15 +798,92 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
     const [similarityThreshold, setSimilarityThreshold] = useState<number>(80);
 
     const [results, setResults] = useState<DocumentGroup[] | null>(null);
-    const [repeatedClauses, setRepeatedClauses] = useState<ClauseMatch[] | null>(null);
+    const [repeatedClauses, setRepeatedClauses] = useState<ParagraphClause[] | null>(null);
+    const [aiTags, setAiTags] = useState<Record<string, ClauseTag[]>>({});
+    const [aiStatus, setAiStatus] = useState<{ state: 'idle' | 'running' | 'done' | 'error'; msg?: string }>({ state: 'idle' });
+    const [clauseFilters, setClauseFilters] = useState<{
+        tags: Array<ClauseTag | 'General'>; minOcc: number; minDocs: number; search: string; doc: string;
+    }>({ tags: [], minOcc: 2, minDocs: 1, search: '', doc: '' });
     const [uniqueClausesByGroup, setUniqueClausesByGroup] = useState<Record<number, Record<string, string[]>> | null>(null);
     const [groupSummaries, setGroupSummaries] = useState<Record<number, string> | null>(null);
     const [totalDocCount, setTotalDocCount] = useState<number>(0);
 
     const [activeTab, setActiveTab] = useState<'groups' | 'clauses'>('groups');
-    const [clauseSort, setClauseSort] = useState<'frequency' | 'count'>('frequency');
+    const [clauseSort, setClauseSort] = useState<'count' | 'docs' | 'frequency'>('count');
 
-    const [complexityMap, setComplexityMap] = useState<Record<string, ComplexityResult> | null>(null);
+    const [rawComplexityMap, setComplexityMap] = useState<Record<string, ComplexityResult> | null>(null);
+    const [thresholds, setThresholds] = useState<ComplexityThresholds>(() => {
+        try { return parseThresholds(JSON.parse(localStorage.getItem(THRESHOLDS_LS_KEY) ?? 'null')) ?? DEFAULT_THRESHOLDS; }
+        catch { return DEFAULT_THRESHOLDS; }
+    });
+    const [dbSaved, setDbSaved] = useState(false);
+    const [dbStatus, setDbStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+
+    // Re-tier instantly when thresholds change — raw metrics are stored per document.
+    const complexityMap = useMemo(() => {
+        if (!rawComplexityMap) return null;
+        const out: Record<string, ComplexityResult> = {};
+        for (const [name, r] of Object.entries(rawComplexityMap) as [string, ComplexityResult][]) {
+            out[name] = { ...r, tier: assignTier(r, thresholds) };
+        }
+        return out;
+    }, [rawComplexityMap, thresholds]);
+
+    // Account-saved settings (if any) take precedence over the local copy.
+    useEffect(() => {
+        const token = getAuthToken();
+        if (!token) return;
+        fetch('/v1/cluster/complexity-settings', { headers: { Authorization: `Bearer ${token}` } })
+            .then(r => r.ok ? r.json() : null)
+            .then(d => {
+                const t = parseThresholds(d?.settings);
+                if (t) { setThresholds(t); setDbSaved(true); }
+            })
+            .catch(() => { /* DB optional — fall back to local */ });
+    }, []);
+
+    const handleThresholdsChange = (t: ComplexityThresholds) => {
+        setThresholds(t);
+        try { localStorage.setItem(THRESHOLDS_LS_KEY, JSON.stringify(t)); } catch { /* ignore */ }
+        if (dbSaved) setDbSaved(false); // edited since last account save
+    };
+
+    const handleThresholdsReset = () => {
+        setThresholds(DEFAULT_THRESHOLDS);
+        try { localStorage.removeItem(THRESHOLDS_LS_KEY); } catch { /* ignore */ }
+        const token = getAuthToken();
+        if (dbSaved && token) {
+            fetch('/v1/cluster/complexity-settings', { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+        }
+        setDbSaved(false);
+        setDbStatus('idle');
+    };
+
+    const handleSaveToAccount = async () => {
+        const token = getAuthToken();
+        if (!token) { setDbStatus('error'); return; }
+        setDbStatus('saving');
+        try {
+            const r = await fetch('/v1/cluster/complexity-settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ settings: thresholds }),
+            });
+            if (!r.ok) throw new Error();
+            setDbSaved(true); setDbStatus('saved');
+        } catch { setDbStatus('error'); }
+    };
+
+    const complexitySettingsPanel = (
+        <ComplexitySettings
+            thresholds={thresholds}
+            onChange={handleThresholdsChange}
+            onReset={handleThresholdsReset}
+            onSaveToAccount={handleSaveToAccount}
+            dbStatus={dbStatus}
+            dbSaved={dbSaved}
+        />
+    );
 
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [loadingMessage, setLoadingMessage] = useState<string>('');
@@ -696,6 +899,7 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
         const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
         const numPages = pdf.numPages || 0;
         const textContent: string[] = [];
+        const pageParagraphs: string[][] = [];
 
         for (let i = 1; i <= numPages; i++) {
             try {
@@ -703,6 +907,7 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
                 const page = await pdf.getPage(i);
                 const tc = await page.getTextContent();
                 textContent.push(tc.items.map(item => ('str' in item ? item.str : '')).join(' '));
+                pageParagraphs.push(extractPageParagraphs(tc.items as any[]));
             } catch (err) {
                 console.error(`Error processing page ${i} of ${file.name}`, err);
             }
@@ -735,7 +940,7 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
 
         const complexity = scoreComplexity(fullText, numPages);
         await pdf.destroy();
-        return { file, text: fullText, thumbnail, complexity };
+        return { file, text: fullText, thumbnail, complexity, paragraphs: finalizeParagraphs(pageParagraphs) };
     };
 
     const handleProcess = useCallback(async () => {
@@ -839,7 +1044,9 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
             }
 
             tick('Detecting repeated clauses…');
-            const clauseMatches = detectRepeatedClauses(processedDocs);
+            const clauseMatches = detectRepeatedParagraphs(
+                processedDocs.map(d => ({ name: d.file.name, paragraphs: d.paragraphs }))
+            );
 
             // Sort groups by similarity descending so the most similar pairs surface first.
             const sortedGroups = [...groups].sort((a, b) => b.similarity - a.similarity)
@@ -861,6 +1068,9 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
             setTotalDocCount(processedDocs.length);
             setResults(sortedGroups);
             setRepeatedClauses(clauseMatches);
+            setAiTags({});
+            setAiStatus({ state: 'idle' });
+            setClauseFilters({ tags: [], minOcc: 2, minDocs: 1, search: '', doc: '' });
             setUniqueClausesByGroup(uniqueData);
             setGroupSummaries(summaries);
             setActiveTab('groups');
@@ -888,11 +1098,87 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
         setIsLoading(false);
     };
 
-    const sortedClauses = repeatedClauses
-        ? [...repeatedClauses].sort((a, b) =>
-            clauseSort === 'frequency' ? b.frequency - a.frequency : b.totalCount - a.totalCount
-          )
-        : null;
+    // AI-refined tags (if any) override the keyword tags per clause.
+    const taggedClauses = useMemo(
+        () => repeatedClauses?.map(c => (aiTags[c.id] ? { ...c, tags: aiTags[c.id] } : c)) ?? null,
+        [repeatedClauses, aiTags]
+    );
+
+    const clauseDocNames = useMemo(
+        () => Array.from(new Set((repeatedClauses ?? []).flatMap(c => c.occurrences.map(o => o.documentName)))).sort(),
+        [repeatedClauses]
+    );
+
+    // Filters first, then sort (default: most referred = highest total occurrences).
+    const sortedClauses = useMemo(() => {
+        if (!taggedClauses) return null;
+        const f = clauseFilters;
+        const q = f.search.trim().toLowerCase();
+        const list = taggedClauses.filter(c =>
+            c.totalCount >= f.minOcc &&
+            c.docCount >= f.minDocs &&
+            (f.tags.length === 0 || f.tags.some(t => t === 'General' ? c.tags.length === 0 : c.tags.includes(t))) &&
+            (!f.doc || c.occurrences.some(o => o.documentName === f.doc)) &&
+            (!q || c.text.toLowerCase().includes(q))
+        );
+        const key = (c: ParagraphClause) => clauseSort === 'docs' ? c.docCount : clauseSort === 'frequency' ? c.frequency : c.totalCount;
+        return list.sort((a, b) => key(b) - key(a) || b.totalCount - a.totalCount || b.docCount - a.docCount);
+    }, [taggedClauses, clauseFilters, clauseSort]);
+
+    const saveToProjectBtn = (
+        <SaveToProjectButton
+            accelerator="Cluster"
+            title={`Cluster — ${files.length} file${files.length !== 1 ? 's' : ''}`}
+            summary={`${results?.length ?? 0} groups, ${sortedClauses?.length ?? 0} repeated clauses`}
+            disabled={!results}
+            getPayload={() => ({
+                groups: (results ?? []).map(g => ({
+                    id: g.id,
+                    similarity: g.similarity,
+                    files: g.documents.map(d => d.file.name),
+                    summary: groupSummaries?.[g.id],
+                })),
+                complexity: Object.entries(complexityMap ?? {}).slice(0, 500).map(([file, c]) => ({
+                    file, tier: c.tier, fieldCount: c.fieldCount, pageCount: c.pageCount, tableScore: c.tableScore, logicScore: c.logicScore,
+                })),
+                repeatedClauses: (sortedClauses ?? []).slice(0, 500).map(c => ({
+                    text: c.text.slice(0, 2000),
+                    tags: c.tags,
+                    totalCount: c.totalCount,
+                    docCount: c.docCount,
+                    occurrences: c.occurrences.slice(0, 50),
+                })),
+            })}
+        />
+    );
+
+    const tagCounts = useMemo(() => {
+        const counts: Record<string, number> = { General: 0 };
+        for (const t of CLAUSE_TAGS) counts[t] = 0;
+        for (const c of taggedClauses ?? []) {
+            if (c.tags.length === 0) counts.General++;
+            for (const t of c.tags) counts[t]++;
+        }
+        return counts;
+    }, [taggedClauses]);
+
+    const filtersActive = clauseFilters.tags.length > 0 || clauseFilters.minOcc > 2 ||
+        clauseFilters.minDocs > 1 || !!clauseFilters.search || !!clauseFilters.doc;
+
+    const handleRefineWithAI = async () => {
+        if (!repeatedClauses?.length) return;
+        setAiStatus({ state: 'running', msg: `Refining 0 of ${repeatedClauses.length}…` });
+        try {
+            const out = await refineClauseTagsWithAI(
+                repeatedClauses.map(c => ({ id: c.id, text: c.text })),
+                (done, total) => setAiStatus({ state: 'running', msg: `Refining ${done} of ${total}…` })
+            );
+            setAiTags(out);
+            setAiStatus({ state: 'done', msg: 'Tags refined with AI.' });
+        } catch (e) {
+            setAiStatus({ state: 'error', msg: e instanceof Error ? e.message : 'AI refinement failed' });
+        }
+    };
 
     const hasResults = results !== null;
 
@@ -963,6 +1249,8 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
                             />
                         </div>
                     )}
+
+                    {complexitySettingsPanel}
 
                     <div className="text-center">
                         <button
@@ -1051,8 +1339,12 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
                     {/* ── Document Groups tab ── */}
                     {activeTab === 'groups' && (
                         <div>
+                            <div className="flex justify-end mb-3">{saveToProjectBtn}</div>
                             {complexityMap && Object.keys(complexityMap).length > 0 && (
-                                <ComplexitySummary complexityMap={complexityMap} />
+                                <>
+                                    <div className="mb-3">{complexitySettingsPanel}</div>
+                                    <ComplexitySummary complexityMap={complexityMap} />
+                                </>
                             )}
                             <div className="text-center mb-6">
                                 <h3 className="text-xl font-bold">Document Groups</h3>
@@ -1089,29 +1381,44 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
                                     <h3 className="text-xl font-bold">Repeated Clauses</h3>
                                     {sortedClauses && sortedClauses.length > 0 ? (
                                         <p className="text-sm text-slate-600 dark:text-slate-400">
-                                            {sortedClauses.length} clause{sortedClauses.length !== 1 ? 's' : ''} found.
+                                            {filtersActive
+                                                ? `Showing ${sortedClauses.length} of ${repeatedClauses?.length ?? 0} clauses.`
+                                                : `${sortedClauses.length} repeated paragraph${sortedClauses.length !== 1 ? 's' : ''} found.`}
                                             Bar colour: <span className="text-green-600 dark:text-green-400 font-medium">green</span> = universal ≥67%,{' '}
                                             <span className="text-amber-600 dark:text-amber-400 font-medium">amber</span> = common ≥34%,{' '}
                                             <span className="text-indigo-600 dark:text-indigo-400 font-medium">indigo</span> = selective.
                                         </p>
                                     ) : (
                                         <p className="text-sm text-slate-600 dark:text-slate-400">
-                                            No repeated clauses detected.
+                                            {filtersActive ? 'No clauses match the current filters.' : 'No repeated clauses detected.'}
                                         </p>
                                     )}
                                 </div>
 
-                                {sortedClauses && sortedClauses.length > 0 && (
+                                {repeatedClauses && repeatedClauses.length > 0 && (
                                     <div className="flex flex-wrap items-center gap-2">
                                         {/* Sort control */}
                                         <select
                                             value={clauseSort}
-                                            onChange={e => setClauseSort(e.target.value as 'frequency' | 'count')}
+                                            onChange={e => setClauseSort(e.target.value as 'count' | 'docs' | 'frequency')}
                                             className="text-xs border border-slate-300 dark:border-slate-600 rounded-md px-2 py-1.5 bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-300"
                                         >
-                                            <option value="frequency">Sort: Frequency</option>
-                                            <option value="count">Sort: Occurrences</option>
+                                            <option value="count">Sort: Most referred</option>
+                                            <option value="docs">Sort: Most documents</option>
+                                            <option value="frequency">Sort: Coverage %</option>
                                         </select>
+
+                                        {/* Optional AI tag refinement */}
+                                        <button
+                                            onClick={handleRefineWithAI}
+                                            disabled={aiStatus.state === 'running'}
+                                            title="Re-tag clauses with your selected LLM provider (uses API credits)"
+                                            className="text-xs font-semibold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 transition-colors disabled:opacity-50"
+                                        >
+                                            {aiStatus.state === 'running' ? 'Refining…' : 'Refine tags with AI'}
+                                        </button>
+
+                                        {saveToProjectBtn}
 
                                         {/* Export CSV */}
                                         <button
@@ -1136,14 +1443,93 @@ const Cluster: React.FC<ClusterProps> = ({ onCompareRequest }) => {
                                 )}
                             </div>
 
+                            {aiStatus.state !== 'idle' && aiStatus.msg && (
+                                <p className={`text-xs mb-3 ${aiStatus.state === 'error' ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                                    {aiStatus.msg}
+                                </p>
+                            )}
+
+                            {/* ── Filters ── */}
+                            {repeatedClauses && repeatedClauses.length > 0 && (
+                                <div className="mb-4 p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/30 space-y-3">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Tags:</span>
+                                        {([...CLAUSE_TAGS, 'General'] as Array<ClauseTag | 'General'>).map(t => {
+                                            const on = clauseFilters.tags.includes(t);
+                                            return (
+                                                <button
+                                                    key={t}
+                                                    onClick={() => setClauseFilters(f => ({
+                                                        ...f, tags: on ? f.tags.filter(x => x !== t) : [...f.tags, t],
+                                                    }))}
+                                                    className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-all ${
+                                                        t === 'General'
+                                                            ? 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-700 dark:text-slate-300 dark:border-slate-600'
+                                                            : TAG_STYLES[t]
+                                                    } ${on ? 'ring-2 ring-indigo-500 ring-offset-1 dark:ring-offset-slate-800' : 'opacity-70 hover:opacity-100'}`}
+                                                >
+                                                    {t} <span className="font-bold tabular-nums">{tagCounts[t]}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                    <div className="flex flex-wrap items-end gap-3 text-xs text-slate-600 dark:text-slate-300">
+                                        <label className="flex flex-col gap-1">
+                                            Search text
+                                            <input
+                                                type="text" value={clauseFilters.search}
+                                                onChange={e => setClauseFilters(f => ({ ...f, search: e.target.value }))}
+                                                placeholder="e.g. indemnify"
+                                                className="w-44 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700"
+                                            />
+                                        </label>
+                                        <label className="flex flex-col gap-1">
+                                            Min. occurrences
+                                            <input
+                                                type="number" min={2} value={clauseFilters.minOcc}
+                                                onChange={e => setClauseFilters(f => ({ ...f, minOcc: Math.max(2, Math.floor(Number(e.target.value) || 2)) }))}
+                                                className="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700"
+                                            />
+                                        </label>
+                                        <label className="flex flex-col gap-1">
+                                            Min. documents
+                                            <input
+                                                type="number" min={1} value={clauseFilters.minDocs}
+                                                onChange={e => setClauseFilters(f => ({ ...f, minDocs: Math.max(1, Math.floor(Number(e.target.value) || 1)) }))}
+                                                className="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700"
+                                            />
+                                        </label>
+                                        <label className="flex flex-col gap-1">
+                                            Document
+                                            <select
+                                                value={clauseFilters.doc}
+                                                onChange={e => setClauseFilters(f => ({ ...f, doc: e.target.value }))}
+                                                className="max-w-[14rem] px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700"
+                                            >
+                                                <option value="">All documents</option>
+                                                {clauseDocNames.map(n => <option key={n} value={n}>{n}</option>)}
+                                            </select>
+                                        </label>
+                                        {filtersActive && (
+                                            <button
+                                                onClick={() => setClauseFilters({ tags: [], minOcc: 2, minDocs: 1, search: '', doc: '' })}
+                                                className="px-3 py-1 rounded border border-slate-300 dark:border-slate-600 font-semibold hover:bg-white dark:hover:bg-slate-700"
+                                            >
+                                                Clear filters
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
                             <div className="space-y-4">
-                                {sortedClauses && sortedClauses.length === 0 && (
+                                {repeatedClauses && repeatedClauses.length === 0 && (
                                     <p className="text-center text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-900/20 p-4 rounded-lg">
-                                        No repeated clauses detected across the uploaded documents.
+                                        No complete paragraph appears more than once across the uploaded documents.
                                     </p>
                                 )}
-                                {sortedClauses && sortedClauses.map((match, idx) => (
-                                    <ClauseCard key={idx} match={match} />
+                                {sortedClauses && sortedClauses.map(match => (
+                                    <ClauseCard key={match.id} match={match} />
                                 ))}
                             </div>
                         </div>

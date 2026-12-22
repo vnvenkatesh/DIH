@@ -204,6 +204,20 @@ const accelerators = [
     benefit: 'Handle Base64 document payloads in-browser — nothing leaves your machine',
     accent: { bg: 'bg-stone-50 dark:bg-stone-700/40', icon: 'bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300', border: 'border-stone-200 dark:border-stone-600', tag: 'bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-300' },
   },
+  {
+    id: 'piiRedactor',
+    Icon: ({ className }: { className?: string }) => (
+      <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+      </svg>
+    ),
+    name: 'PII Detector & Redactor',
+    tagline: 'Find & redact personal data · No AI',
+    description:
+      'Scan a PDF or DOCX for SSNs, payment cards, emails, phone numbers, dates of birth, account numbers and more. Review each finding on a page preview, then export a redacted PDF where the covered text is permanently removed.',
+    benefit: 'Share sample documents safely — processed entirely in your browser',
+    accent: { bg: 'bg-rose-50 dark:bg-rose-900/20', icon: 'bg-rose-100 dark:bg-rose-800/60 text-rose-600 dark:text-rose-300', border: 'border-rose-100 dark:border-rose-800/50', tag: 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300' },
+  },
 ];
 
 const DocuCompIcon: React.FC<{ className?: string }> = ({ className }) => (

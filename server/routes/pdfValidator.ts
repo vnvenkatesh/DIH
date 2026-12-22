@@ -8,6 +8,8 @@ import multer from 'multer';
 import path from 'path';
 import { PDFDocument, PDFName, PDFArray, PDFString, rgb } from 'pdf-lib';
 import pdfParse from 'pdf-parse';
+import { requireAuth, AuthRequest } from '../middleware/auth.js';
+import { createValidatorLlm, ValidatorLlm } from '../lib/validatorLlm.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -406,8 +408,7 @@ interface DocumentAnalysis {
 
 async function analyzeDocumentQuality(
   corpus: string,
-  provider: string,
-  apiKey?: string,
+  llm: ValidatorLlm,
 ): Promise<DocumentAnalysis | null> {
   const prompt = `You are a document quality analyst reviewing a rendered PDF from a Customer Communication Management (CCM) system.
 
@@ -429,37 +430,7 @@ Return ONLY valid JSON — no markdown fences, no explanation:
 {"tone":"...","toneNotes":"...","completeness":85,"completenessNotes":"...","missingBlocks":[],"suggestions":[],"overallQuality":"Good"}`;
 
   try {
-    let rawJson: string;
-    if (provider === 'claude') {
-      const key = apiKey || process.env.ANTHROPIC_API_KEY;
-      if (!key) return null;
-      const resp = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'claude-haiku-4-5-20251001', max_tokens: 1024,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      });
-      const data = await resp.json() as any;
-      rawJson = (data.content?.[0]?.text ?? '{}').replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
-    } else {
-      const key = apiKey || process.env.GEMINI_API_KEY;
-      if (!key) return null;
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-          }),
-        },
-      );
-      const gData = await resp.json() as any;
-      rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
-    }
+    const rawJson = await llm.call(prompt, 1024);
     const parsed = JSON.parse(rawJson) as DocumentAnalysis;
     return parsed;
   } catch {
@@ -470,8 +441,7 @@ Return ONLY valid JSON — no markdown fences, no explanation:
 // AI-powered proofreading — runs in AI mode only, catches spelling/grammar/style issues.
 async function detectOutputIssuesWithAI(
   corpus: string,
-  provider: string,
-  apiKey?: string,
+  llm: ValidatorLlm,
 ): Promise<Array<{ field: string; description: string; excerpt: string; reason: string }>> {
   const prompt = `You are a document quality reviewer. Check this PDF text for output quality issues.
 
@@ -496,37 +466,7 @@ Return a JSON array — empty array [] if nothing found:
 [{"field":"Spelling Mistake","description":"one-line label","excerpt":"exact text from PDF (max 80 chars)","reason":"why this is wrong"}]`;
 
   try {
-    let rawJson: string;
-    if (provider === 'claude') {
-      const key = apiKey || process.env.ANTHROPIC_API_KEY;
-      if (!key) return [];
-      const resp = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: 'claude-haiku-4-5-20251001', max_tokens: 2048,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-      });
-      const data = await resp.json() as any;
-      rawJson = (data.content?.[0]?.text ?? '[]').replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
-    } else {
-      const key = apiKey || process.env.GEMINI_API_KEY;
-      if (!key) return [];
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-          }),
-        },
-      );
-      const gData = await resp.json() as any;
-      rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text ?? '[]';
-    }
+    const rawJson = await llm.call(prompt, 2048);
     return JSON.parse(rawJson) as Array<{ field: string; description: string; excerpt: string; reason: string }>;
   } catch {
     return [];
@@ -744,8 +684,7 @@ async function validateWithAI(
   flatData: Record<string, string>,
   corpus: string,
   rulesText: string,
-  provider: string,
-  apiKey?: string,
+  llm: ValidatorLlm,
 ): Promise<ValidationResult[]> {
   const dataLines = Object.entries(flatData).map(([k, v]) => `  ${k}: ${v}`).join('\n');
   const tcLines = testCases.map(tc =>
@@ -782,38 +721,7 @@ VALIDATION RULES:
 Return ONLY a JSON array — no markdown, no explanation:
 [{"id":"TC-001","status":"PASS","reason":"one sentence","page":1}]`;
 
-  let rawJson: string;
-  if (provider === 'claude') {
-    const key = apiKey || process.env.ANTHROPIC_API_KEY;
-    if (!key) throw new Error('No Claude API key configured. Add one in Settings.');
-    const resp = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001', max_tokens: 4096,
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
-    const data = await resp.json() as any;
-    rawJson = data.content?.[0]?.text ?? '[]';
-    rawJson = rawJson.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
-  } else {
-    const key = apiKey || process.env.GEMINI_API_KEY;
-    if (!key) throw new Error('No Gemini API key configured. Add one in Settings.');
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json' },
-        }),
-      },
-    );
-    const gData = await resp.json() as any;
-    rawJson = gData.candidates?.[0]?.content?.parts?.[0]?.text ?? '[]';
-  }
+  const rawJson = await llm.call(prompt, 4096);
 
   const parsed = JSON.parse(rawJson) as Array<{ id: string; status: string; reason: string; page?: number }>;
   const byId = new Map(parsed.map(r => [r.id, r]));
@@ -1003,14 +911,15 @@ const validateUpload = upload.fields([
   { name: 'testcases', maxCount: 1 },
 ]);
 
-router.post('/validate', validateUpload, async (req: Request, res: Response) => {
+router.post('/validate', requireAuth as any, validateUpload, async (req: AuthRequest, res: Response) => {
   try {
     const files = req.files as Record<string, Express.Multer.File[]>;
     const pdfFile = files['pdf']?.[0];
     const dataFile = files['data']?.[0];
     const testcasesFile = files['testcases']?.[0];
     const rulesFile = files['rules']?.[0];
-    const { mode = 'deterministic', provider = 'gemini', apiKey, includeDocAnalysis } = req.body;
+    const { mode = 'deterministic', provider = 'gemini', includeDocAnalysis } = req.body;
+    const llm = await createValidatorLlm(req.user!.id, provider);
     const wantDocAnalysis = includeDocAnalysis !== 'false' && includeDocAnalysis !== false;
 
     if (!pdfFile || !dataFile || !testcasesFile) {
@@ -1042,7 +951,7 @@ router.post('/validate', validateUpload, async (req: Request, res: Response) => 
 
     let tcResults: ValidationResult[];
     if (mode === 'ai') {
-      tcResults = await validateWithAI(applicable, flatData, corpus, rulesText, provider, apiKey);
+      tcResults = await validateWithAI(applicable, flatData, corpus, rulesText, llm);
     } else {
       tcResults = validateDeterministic(applicable, flatData, items, corpus);
     }
@@ -1053,8 +962,8 @@ router.post('/validate', validateUpload, async (req: Request, res: Response) => 
     const patternIssues = detectOutputIssues(corpus, items);
     const [aiRaw, documentAnalysis] = mode === 'ai'
       ? await Promise.all([
-          detectOutputIssuesWithAI(corpus, provider, apiKey),
-          wantDocAnalysis ? analyzeDocumentQuality(corpus, provider, apiKey) : Promise.resolve(null),
+          detectOutputIssuesWithAI(corpus, llm),
+          wantDocAnalysis ? analyzeDocumentQuality(corpus, llm) : Promise.resolve(null),
         ])
       : [[], null];
 
@@ -1091,7 +1000,7 @@ router.post('/validate', validateUpload, async (req: Request, res: Response) => 
 
 // ─── Route: POST /annotate ────────────────────────────────────────────────────
 
-router.post('/annotate', upload.single('pdf'), async (req: Request, res: Response) => {
+router.post('/annotate', requireAuth as any, upload.single('pdf'), async (req: AuthRequest, res: Response) => {
   try {
     const pdfFile = req.file;
     if (!pdfFile) { res.status(400).json({ error: 'pdf file required' }); return; }

@@ -7,6 +7,7 @@ import Loader from './Loader';
 import { DocumentTextIcon } from './icons/DocumentTextIcon';
 import { XmlFileIcon } from './icons/XmlFileIcon';
 import FileUploader from './FileUploader';
+import SaveToProjectButton from './SaveToProjectButton';
 
 // ── CSV parser (RFC-4180) ─────────────────────────────────────────────────────
 
@@ -371,9 +372,21 @@ const SyntheticDataGenerator: React.FC = () => {
                                 test case{coveredCount !== 1 ? 's' : ''}
                             </p>
                         </div>
+                        <div className="flex items-center gap-2">
+                        <SaveToProjectButton
+                            accelerator="Test Data"
+                            title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${xmlBundles.length} bundles)`}
+                            summary={`${xmlBundles.length} XML bundles covering ${coveredCount} test cases`}
+                            getPayload={() => ({
+                                mode: 'bundle',
+                                xsdFile: xsdFile?.name ?? null,
+                                bundles: xmlBundles.slice(0, 500).map(b => ({ description: b.description, testCaseIds: b.testCaseIds, xmlContent: b.xmlContent })),
+                            })}
+                        />
                         <button onClick={handleReset} className="bg-slate-200 text-slate-700 font-semibold py-2 px-4 rounded-lg hover:bg-slate-300 dark:bg-slate-600 dark:text-slate-200 dark:hover:bg-slate-500 transition-colors text-sm">
                             Reset / Start Over
                         </button>
+                        </div>
                     </div>
 
                     {/* Badge legend */}
@@ -414,6 +427,17 @@ const SyntheticDataGenerator: React.FC = () => {
                             <button onClick={handleDownloadCsv} className="bg-white dark:bg-slate-800 text-slate-700 dark:text-white border border-slate-300 dark:border-slate-600 font-medium py-2 px-4 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors text-sm">
                                 Download CSV
                             </button>
+                            <SaveToProjectButton
+                                accelerator="Test Data"
+                                title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${extractedData.length} fields)`}
+                                summary={`${extractedData.length} synthetic fields generated`}
+                                getPayload={() => ({
+                                    mode: 'basic',
+                                    xsdFile: xsdFile?.name ?? null,
+                                    extractedData: extractedData.slice(0, 500),
+                                    generatedXml,
+                                })}
+                            />
                             {generatedXml && (
                                 <button onClick={handleDownloadXml} className="bg-indigo-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors text-sm">
                                     Download XML

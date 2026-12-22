@@ -1,9 +1,11 @@
 import React, { useState, useCallback, useImperativeHandle } from 'react';
 import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist';
 import { BusinessRule, BusinessRulesResult } from '../types';
 import { extractBusinessRules } from '../services/llmService';
 import FileUploader from './FileUploader';
 import Loader from './Loader';
+import SaveToProjectButton from './SaveToProjectButton';
 
 type RuleTypeFilter = 'All' | 'Validation' | 'Conditional' | 'Calculation' | 'Presentation';
 
@@ -141,6 +143,32 @@ async function extractDocxText(file: File): Promise<string> {
     return commentsText ? `${bodyText}\n\n${commentsText}` : bodyText;
 }
 
+async function extractPdfText(file: File): Promise<string> {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.624/build/pdf.worker.min.mjs';
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages: string[] = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+        const content = await (await pdf.getPage(i)).getTextContent();
+        // New line whenever the baseline moves; keeps form rows (label + value) together.
+        let out = '';
+        let lastY: number | null = null;
+        for (const item of content.items as any[]) {
+            if (!('str' in item)) continue;
+            const y = item.transform?.[5] ?? 0;
+            if (lastY !== null && Math.abs(y - lastY) > 3) out += '\n';
+            else if (out && !out.endsWith(' ') && !out.endsWith('\n')) out += ' ';
+            out += item.str;
+            lastY = y;
+        }
+        pages.push(`[Page ${i}]\n${out.trim()}`);
+    }
+    return pages.join('\n\n');
+}
+
+async function extractDocumentText(file: File): Promise<string> {
+    return /\.pdf$/i.test(file.name) ? extractPdfText(file) : extractDocxText(file);
+}
+
 // --- Export helpers ---
 
 function downloadBlob(content: string, filename: string, mimeType: string) {
@@ -193,8 +221,8 @@ const BusinessRulesExtractor = React.forwardRef<BusinessRulesExtractorHandle, Re
         setError('');
         setResult(null);
         try {
-            const text = await extractDocxText(doc);
-            if (!text.trim()) throw new Error('Could not extract text from the document. Ensure it is a valid DOCX file.');
+            const text = await extractDocumentText(doc);
+            if (!text.trim()) throw new Error('Could not extract text from the document. Ensure it is a valid DOCX or text-based (not scanned) PDF.');
             const data = await extractBusinessRules(text);
             setResult(data);
         } catch (err: any) {
@@ -217,7 +245,7 @@ const BusinessRulesExtractor = React.forwardRef<BusinessRulesExtractorHandle, Re
 
     const countByType = (type: string) => result?.rules.filter(r => r.ruleType === type).length ?? 0;
 
-    const baseName = file?.name.replace(/\.docx$/i, '') ?? 'business-rules';
+    const baseName = file?.name.replace(/\.(docx|pdf)$/i, '') ?? 'business-rules';
 
     return (
         <div className="max-w-6xl mx-auto space-y-4">
@@ -225,13 +253,13 @@ const BusinessRulesExtractor = React.forwardRef<BusinessRulesExtractorHandle, Re
             <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
                 <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">Upload Requirements Document</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                    Upload a DOCX file containing form specifications or BRDs. Body text and reviewer comments are both analysed.
+                    Upload a DOCX or PDF containing form specifications or BRDs. For DOCX, body text and reviewer comments are both analysed; PDFs must be text-based (not scanned).
                 </p>
                 {!file ? (
                     <FileUploader
                         onFileChange={handleFileSelect}
-                        acceptedFileType=".docx"
-                        fileTypeName="DOCX Document"
+                        acceptedFileType=".docx,.pdf"
+                        fileTypeName="DOCX or PDF Document"
                         icon={
                             <svg className="w-12 h-12 mb-4 text-slate-500 dark:text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
@@ -307,6 +335,12 @@ const BusinessRulesExtractor = React.forwardRef<BusinessRulesExtractorHandle, Re
                             ))}
                         </div>
                         <div className="flex gap-2">
+                            <SaveToProjectButton
+                                accelerator="Business Rules"
+                                title={`Business Rules - ${file?.name ?? 'document'} (${result.rules.length} rules)`}
+                                summary={`${result.rules.length} business rules extracted`}
+                                getPayload={() => ({ fileName: file?.name ?? null, rules: result.rules })}
+                            />
                             <button
                                 onClick={() => downloadBlob(rulesToCsv(result.rules), `${baseName}.csv`, 'text/csv')}
                                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"

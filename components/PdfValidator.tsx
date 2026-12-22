@@ -2,6 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import * as pdfjsLib from 'pdfjs-dist';
 import LLMWarning from './LLMWarning';
 import { useSettings } from '../contexts/SettingsContext';
+import SaveToProjectButton from './SaveToProjectButton';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -465,6 +466,14 @@ const PdfViewerPanel: React.FC<PdfViewerPanelProps> = ({ file, fieldMap, results
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
+// The validator routes require the signed-in user's JWT (keys/models are resolved server-side).
+function authHeader(): Record<string, string> {
+  try {
+    const token = JSON.parse(localStorage.getItem('dih_auth') ?? 'null')?.token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch { return {}; }
+}
+
 const PdfValidator: React.FC = () => {
   const { settings } = useSettings();
 
@@ -522,10 +531,7 @@ const PdfValidator: React.FC = () => {
       fd.append('mode', mode);
       fd.append('provider', provider);
       fd.append('includeDocAnalysis', (mode === 'ai' && runDocAnalysis).toString());
-      const apiKey = provider === 'claude' ? settings.claudeApiKey : settings.geminiApiKey;
-      if (apiKey) fd.append('apiKey', apiKey);
-
-      const resp = await fetch('/v1/pdf-validator/validate', { method: 'POST', body: fd });
+      const resp = await fetch('/v1/pdf-validator/validate', { method: 'POST', headers: authHeader(), body: fd });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ error: resp.statusText }));
         throw new Error((err as any).error ?? resp.statusText);
@@ -849,7 +855,7 @@ const PdfValidator: React.FC = () => {
       fd.append('fieldMap', JSON.stringify(fieldMap));
       fd.append('results', JSON.stringify(results));
 
-      const resp = await fetch('/v1/pdf-validator/annotate', { method: 'POST', body: fd });
+      const resp = await fetch('/v1/pdf-validator/annotate', { method: 'POST', headers: authHeader(), body: fd });
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error ?? resp.statusText);
 
       const blob = await resp.blob();
@@ -1166,6 +1172,21 @@ const PdfValidator: React.FC = () => {
                   </svg>
                   Bug Report (JIRA/V1)
                 </button>
+                <SaveToProjectButton
+                  accelerator="Output Validator"
+                  title={`Output Validator — ${slots.pdf?.name ?? 'document'} (${results.length} checks)`}
+                  summary={summary ? `${summary.passed} passed, ${summary.failed} failed, ${summary.na} N/A of ${summary.total}` : `${results.length} checks`}
+                  disabled={results.length === 0}
+                  getPayload={() => ({
+                    mode, provider,
+                    files: { pdf: slots.pdf?.name ?? null, data: slots.data?.name ?? null, rules: slots.rules?.name ?? null, testcases: slots.testcases?.name ?? null },
+                    summary,
+                    results: results.slice(0, 2000).map(r => ({ id: r.id, field: r.field, category: r.category, status: r.status, reason: r.reason, page: r.page })),
+                    fieldMap: fieldMap.slice(0, 1000).map(f => ({ field: f.field, xmlKey: f.xmlKey, found: f.found, matchType: f.matchType })),
+                    docAnalysis,
+                    acceptedIds: Array.from(acceptedIds),
+                  })}
+                />
               </div>
             </div>
 

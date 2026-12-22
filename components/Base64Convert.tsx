@@ -230,9 +230,29 @@ const DecodePanel: React.FC = () => {
     if (h(0) === 0x89 && h(1) === 0x50 && h(2) === 0x4e && h(3) === 0x47) return { ext: 'png',  mime: 'image/png' };
     if (h(0) === 0xff && h(1) === 0xd8)                                    return { ext: 'jpg',  mime: 'image/jpeg' };
     if (h(0) === 0x47 && h(1) === 0x49 && h(2) === 0x46)                  return { ext: 'gif',  mime: 'image/gif' };
-    if (h(0) === 0x52 && h(1) === 0x49 && h(2) === 0x46 && h(3) === 0x46) return { ext: 'webp', mime: 'image/webp' };
+    // RIFF container: only WEBP if the form type at offset 8 is "WEBP" (otherwise WAV/AVI).
+    if (h(0) === 0x52 && h(1) === 0x49 && h(2) === 0x46 && h(3) === 0x46) {
+      if (h(8) === 0x57 && h(9) === 0x45 && h(10) === 0x42 && h(11) === 0x50) return { ext: 'webp', mime: 'image/webp' };
+      if (h(8) === 0x57 && h(9) === 0x41 && h(10) === 0x56 && h(11) === 0x45) return { ext: 'wav', mime: 'audio/wav' };
+      return { ext: 'bin', mime: 'application/octet-stream' };
+    }
     if (h(0) === 0x50 && h(1) === 0x4b)                                    return { ext: 'zip',  mime: 'application/zip' };
     if (h(0) === 0x3c)                                                      return { ext: 'xml',  mime: 'application/xml' };
+    // Plain text / JSON: no control characters (other than tab/CR/LF) in the sampled bytes.
+    if (header.length > 0) {
+      let start = 0;
+      if (header[0] === 0xef && header[1] === 0xbb && header[2] === 0xbf) start = 3; // UTF-8 BOM
+      let printable = true;
+      for (let i = start; i < header.length; i++) {
+        const b = header[i];
+        if (b === 0 || (b < 32 && b !== 9 && b !== 10 && b !== 13)) { printable = false; break; }
+      }
+      if (printable) {
+        const first = header[start];
+        if (first === 0x7b || first === 0x5b) return { ext: 'json', mime: 'application/json' };
+        return { ext: 'txt', mime: 'text/plain' };
+      }
+    }
     return { ext: 'bin', mime: 'application/octet-stream' };
   };
 
@@ -248,16 +268,19 @@ const DecodePanel: React.FC = () => {
   // no manual byte loop, no UI freeze for large inputs.
   const handleDecode = async () => {
     reset();
-    const cleaned = input.replace(/\s/g, '');
+    // Accept pasted data URLs, URL-safe alphabets (-_) and missing padding.
+    let cleaned = input.trim().replace(/^data:[^,]*;base64,/i, '').replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/');
     if (!cleaned) { setError('Paste a base64 string first.'); return; }
+    if (cleaned.length % 4 === 1) { setError('Invalid base64 — length is not valid.'); return; }
+    cleaned = cleaned.padEnd(Math.ceil(cleaned.length / 4) * 4, '=');
 
     setIsDecoding(true);
     try {
       const res = await fetch(`data:application/octet-stream;base64,${cleaned}`);
       const blob = await res.blob();
 
-      // Peek at the first 8 bytes to guess the file type.
-      const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+      // Peek at the first 512 bytes to guess the file type.
+      const header = new Uint8Array(await blob.slice(0, 512).arrayBuffer());
       const { ext, mime } = guessType(header);
 
       // Re-wrap with the correct MIME so the browser downloads with the right type.
@@ -268,10 +291,11 @@ const DecodePanel: React.FC = () => {
       setBlobUrl(url);
       setMimeType(mime);
       setDecodedSize(blob.size);
-      if (!fileName || fileName === 'decoded-file') setFileName(`decoded-file.${ext}`);
+      // Only auto-rename when the name is still the auto-generated default (any previous extension).
+      if (!fileName || /^decoded-file(\.\w+)?$/.test(fileName)) setFileName(`decoded-file.${ext}`);
 
       // Text / XML preview (read first 2 KB only).
-      if (mime === 'text/plain' || mime === 'application/xml') {
+      if (mime === 'text/plain' || mime === 'application/xml' || mime === 'application/json') {
         const preview = await typedBlob.slice(0, 2000).text();
         setPreviewText(blob.size > 2000 ? preview + '\n\n… (truncated)' : preview);
       }

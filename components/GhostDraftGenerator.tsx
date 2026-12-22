@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
+import SaveToProjectButton from './SaveToProjectButton';
 
 interface VariableMapEntry {
   fillPointId: number;
@@ -365,6 +366,22 @@ const GhostDraftGenerator: React.FC = () => {
                 </svg>
                 Download sample XML
               </button>
+              <SaveToProjectButton
+                accelerator="GhostDraft Template Build"
+                title={`GhostDraft Template Build — ${gdFile?.name ?? 'template'}`}
+                summary={`${result.variableMap?.length ?? 0} variables mapped, ${result.unresolved?.length ?? 0} unresolved`}
+                getPayload={() => {
+                  const gdLen = (result.gdContent ?? '').length;
+                  return {
+                    gdFile: gdFile?.name ?? null, csvFile: csvFile?.name ?? null, xsdFile: xsdFile?.name ?? null,
+                    variableMap: result.variableMap,
+                    skipped: result.skipped,
+                    unresolved: result.unresolved,
+                    sampleXml: result.sampleXml,
+                    ...(gdLen < 500000 ? { gdContent: result.gdContent } : { gdContentOmitted: true }),
+                  };
+                }}
+              />
             </div>
           </div>
 

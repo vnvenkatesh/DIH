@@ -5,6 +5,7 @@ import * as mammoth from 'mammoth';
 import { LayoutRecommendationResult } from '../types';
 import { generateLayoutRecommendations } from '../services/llmService';
 import FileUploader from './FileUploader';
+import SaveToProjectButton from './SaveToProjectButton';
 import Loader from './Loader';
 import { PdfFileIcon } from './icons/PdfFileIcon';
 import { WordFileIcon } from './icons/WordFileIcon';
@@ -228,12 +229,20 @@ const LayoutRecommendation: React.FC = () => {
                             <h3 className="font-bold text-lg text-slate-800 dark:text-white">Recommendations for <span className="text-indigo-600 dark:text-indigo-400">{file?.name}</span></h3>
                             <p className="text-sm text-slate-500 dark:text-slate-400">Two channel-optimised versions generated below.</p>
                         </div>
+                        <div className="flex items-center gap-3">
+                        <SaveToProjectButton
+                            accelerator="Layout Recommendation"
+                            title={`Layout Recommendation - ${file?.name ?? 'document'}`}
+                            summary="Email and WhatsApp versions"
+                            getPayload={() => ({ fileName: file?.name ?? null, emailVersion: result.emailVersion, whatsappVersion: result.whatsappVersion })}
+                        />
                         <button
                             onClick={handleReset}
                             className="text-sm text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline"
                         >
                             Start over
                         </button>
+                        </div>
                     </div>
 
                     <div className="grid md:grid-cols-2 gap-6">

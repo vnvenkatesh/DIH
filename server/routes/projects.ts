@@ -347,6 +347,20 @@ router.get('/:id/results', requireAuth as any, async (req: AuthRequest, res) => 
   }
 });
 
+// DELETE /v1/projects/:id/results/:resultId — remove a saved result
+router.delete('/:id/results/:resultId', requireAuth as any, async (req: AuthRequest, res) => {
+  try {
+    const u = await getUserCompany(req.user!.id);
+    if (!u?.company_id) { res.status(403).json({ error: 'Not in a company' }); return; }
+    const projectId = parseInt(req.params.id);
+    await assertProjectAccess(projectId, u.company_id, req.user!.id);
+    await pool.query('DELETE FROM project_results WHERE id = $1 AND project_id = $2', [parseInt(req.params.resultId), projectId]);
+    res.status(204).end();
+  } catch (err: any) {
+    res.status(err.status ?? 500).json({ error: err.message });
+  }
+});
+
 // GET /v1/projects/:id/chat
 router.get('/:id/chat', requireAuth as any, async (req: AuthRequest, res) => {
   try {

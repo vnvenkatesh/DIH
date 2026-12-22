@@ -9,6 +9,8 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import crypto from 'crypto';
 import { extractFullText } from '../lib/pdf.js';
+import pool from '../db.js';
+import { requireAuth, AuthRequest } from '../middleware/auth.js';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -256,6 +258,73 @@ router.post('/embed', async (req: Request, res: Response): Promise<void> => {
     } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         res.status(500).json({ error: message });
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Per-user complexity threshold settings (optional DB persistence).
+// Cluster-specific table, created lazily so shared initDb() is untouched.
+// Registered BEFORE multer so JSON bodies are parsed normally.
+// ---------------------------------------------------------------------------
+
+let complexityTableReady = false;
+async function ensureComplexityTable(): Promise<void> {
+    if (complexityTableReady) return;
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS cluster_complexity_settings (
+            user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            settings   JSONB NOT NULL,
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )`);
+    complexityTableReady = true;
+}
+
+const TIER_KEYS = ['simple', 'medium', 'complex'] as const;
+const METRIC_KEYS = ['fields', 'pages', 'tables', 'logic'] as const;
+
+function isValidThresholds(v: any): boolean {
+    if (!v || typeof v !== 'object') return false;
+    return TIER_KEYS.every(t =>
+        v[t] && METRIC_KEYS.every(m => Number.isInteger(v[t][m]) && v[t][m] >= 0 && v[t][m] <= 100000)
+    );
+}
+
+router.get('/complexity-settings', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+        await ensureComplexityTable();
+        const r = await pool.query('SELECT settings FROM cluster_complexity_settings WHERE user_id = $1', [req.user!.id]);
+        res.json({ settings: r.rows[0]?.settings ?? null });
+    } catch (err: unknown) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+});
+
+router.put('/complexity-settings', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+    const settings = req.body?.settings;
+    if (!isValidThresholds(settings)) {
+        res.status(400).json({ error: 'Invalid complexity thresholds' });
+        return;
+    }
+    try {
+        await ensureComplexityTable();
+        await pool.query(
+            `INSERT INTO cluster_complexity_settings (user_id, settings, updated_at) VALUES ($1, $2, NOW())
+             ON CONFLICT (user_id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = NOW()`,
+            [req.user!.id, JSON.stringify(settings)]
+        );
+        res.json({ settings });
+    } catch (err: unknown) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+});
+
+router.delete('/complexity-settings', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+        await ensureComplexityTable();
+        await pool.query('DELETE FROM cluster_complexity_settings WHERE user_id = $1', [req.user!.id]);
+        res.status(204).end();
+    } catch (err: unknown) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
 });
 

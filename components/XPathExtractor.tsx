@@ -3,6 +3,7 @@ import React, { useState, useCallback } from 'react';
 import { XPathMapping } from '../types';
 import { extractXPaths } from '../services/llmService';
 import FileUploader from './FileUploader';
+import SaveToProjectButton from './SaveToProjectButton';
 import ResultsTable from './ResultsTable';
 import Loader from './Loader';
 import { PdfFileIcon } from './icons/PdfFileIcon';
@@ -189,12 +190,21 @@ const XPathExtractor: React.FC = () => {
                                 Found <span className="font-bold text-indigo-600 dark:text-indigo-400">{totalPaths}</span> total paths (<span className="font-bold text-indigo-600 dark:text-indigo-400">{uniquePaths}</span> unique).
                             </p>
                         </div>
+                        <div className="flex items-center gap-2">
+                        <SaveToProjectButton
+                            accelerator="XPath Extractor"
+                            title={`XPath Extractor — ${pdfFile?.name ?? 'PDF'} + ${xmlFile?.name ?? 'XML'} (${results.length} values)`}
+                            summary={`${totalPaths} paths (${uniquePaths} unique)`}
+                            disabled={!results || results.length === 0}
+                            getPayload={() => ({ pdf: pdfFile?.name, xml: xmlFile?.name, results: results.slice(0, 500) })}
+                        />
                         <button
                             onClick={handleDownloadCsv}
                             className="bg-indigo-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors text-sm"
                         >
                             Download XPaths (CSV)
                         </button>
+                        </div>
                     </div>
 
                     <ResultsTable data={results} headers={resultHeaders} title="XPath Extraction Results" />

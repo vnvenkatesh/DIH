@@ -3,6 +3,7 @@ import React, { useState, useCallback, useRef, useEffect } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { diffArrays } from 'diff';
 import FileUploader from './FileUploader';
+import SaveToProjectButton from './SaveToProjectButton';
 import { PdfFileIcon } from './icons/PdfFileIcon';
 import { ArrowsRightLeftIcon } from './icons/ArrowsRightLeftIcon';
 
@@ -1197,6 +1198,23 @@ const PdfVisualCompare: React.FC = () => {
                 )}
               </div>
               <div className="flex items-center gap-2 ml-3 flex-shrink-0">
+                <SaveToProjectButton
+                  accelerator="PDF Visual Compare"
+                  title={`PDF Visual Compare — ${fileA?.name ?? 'A'} vs ${fileB?.name ?? 'B'} (${totalDiffs} diffs)`}
+                  summary={`${diffMode} mode: ${summary.totalAdded} added, ${summary.totalRemoved} removed, ${summary.totalStyle} style, ${summary.totalVisual} visual`}
+                  disabled={!summary || !pageResults}
+                  getPayload={() => ({
+                    fileA: fileA?.name, fileB: fileB?.name, diffMode,
+                    summary,
+                    pages: (pageResults ?? []).slice(0, 500).map(pr => ({
+                      pageA: pr.pairing.aPage, pageB: pr.pairing.bPage,
+                      changeCount: pr.changeCount, pageShift: pr.pageShift,
+                      differences: [...pr.leftHighlights, ...pr.rightHighlights].slice(0, 200).map(h => ({
+                        type: h.type, text: (h.text ?? '').slice(0, 500), styleReason: h.styleReason,
+                      })),
+                    })),
+                  })}
+                />
                 {controlsCollapsed && (
                   <button onClick={handleReset}
                     className="text-xs bg-slate-200 text-slate-700 dark:bg-slate-600 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-500 font-semibold px-3 py-1 rounded-lg transition-colors">

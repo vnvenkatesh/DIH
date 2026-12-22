@@ -1,34 +1,29 @@
 import React, { useState, useCallback, useRef } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import * as mammoth from 'mammoth';
 import * as llmService from '../services/llmService';
+import SaveToProjectButton from './SaveToProjectButton';
+
+// Previously read window.pdfjsLib / window.mammoth, which nothing ever set (PDF uploads failed with "PDF.js not loaded").
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.624/build/pdf.worker.min.mjs';
 import { TemplateAnalysisResult, RegulationCheck } from '../types';
 
 async function extractTextFromPdf(file: File): Promise<string> {
-    const pdfjsLib = (window as any).pdfjsLib;
-    if (!pdfjsLib) throw new Error('PDF.js not loaded');
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     let text = '';
     for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
         const content = await page.getTextContent();
-        text += content.items.map((item: any) => item.str).join(' ') + '\n';
+        text += content.items.map((item: any) => ('str' in item ? item.str : '')).join(' ') + '\n';
     }
     return text;
 }
 
 async function extractTextFromDocx(file: File): Promise<string> {
-    const mammoth = (window as any).mammoth;
-    if (mammoth) {
-        const arrayBuffer = await file.arrayBuffer();
-        const result = await mammoth.extractRawText({ arrayBuffer });
-        return result.value;
-    }
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = e => resolve(e.target?.result as string || '');
-        reader.onerror = reject;
-        reader.readAsText(file);
-    });
+    const arrayBuffer = await file.arrayBuffer();
+    const result = await mammoth.extractRawText({ arrayBuffer });
+    return result.value;
 }
 
 async function extractText(file: File): Promise<string> {
@@ -394,6 +389,14 @@ const TemplateAnalyser: React.FC = () => {
                         {isProcessing && <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>}
                         {isProcessing ? 'Analysing…' : `Analyse ${files.length > 0 ? `${files.length} Document${files.length > 1 ? 's' : ''}` : 'Documents'}`}
                     </button>
+                    {results.length > 0 && (
+                        <SaveToProjectButton
+                            accelerator="Template Analyser"
+                            title={`Template Analyser - ${results.length} document${results.length > 1 ? 's' : ''} (${results.slice(0, 2).map(r => r.documentName).join(', ')}${results.length > 2 ? ', ...' : ''})`}
+                            summary={results.map(r => `${r.documentName}: ${r.grade} (${r.overallScore})`).slice(0, 5).join('; ')}
+                            getPayload={() => ({ fileNames: files.map(f => f.name), results })}
+                        />
+                    )}
                     {results.length > 0 && (
                         <button onClick={handleExportCsv} className="px-4 py-2 text-sm font-semibold text-indigo-600 dark:text-indigo-400 border border-indigo-300 dark:border-indigo-600 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-900/20 transition-colors">
                             Export CSV

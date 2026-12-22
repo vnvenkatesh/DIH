@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import ProjectSavedResults from './ProjectSavedResults';
 import * as mammoth from 'mammoth';
 import { useAuth } from '../contexts/AuthContext';
 import type { Project, ProjectFile, ProjectMessage, InventoryItem, ProjectDocument, DataMapping, ConsolidatedDataMapping, BusinessRule } from '../types';
@@ -99,7 +100,7 @@ interface ProjectWorkspaceProps {
   onBack: () => void;
 }
 
-type Tab = 'home' | 'files' | 'rationalise' | 'inventory' | 'field_mapping' | 'brd' | 'test_cases';
+type Tab = 'home' | 'files' | 'rationalise' | 'inventory' | 'field_mapping' | 'brd' | 'test_cases' | 'results';
 
 
 const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ projectId, onBack }) => {
@@ -108,6 +109,7 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ projectId, onBack }
   const [files, setFiles] = useState<ProjectFile[]>([]);
   const [messages, setMessages] = useState<ProjectMessage[]>([]);
   const [activeTab, setActiveTab] = useState<Tab>('home');
+  const [savedResultsCount, setSavedResultsCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   // File upload (presigned URL flow)
@@ -786,6 +788,7 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ projectId, onBack }
     { id: 'field_mapping', label: 'Fields Mapping', icon: '🗺️' },
     { id: 'brd',           label: 'BRD',            icon: '📄' },
     { id: 'test_cases',    label: 'Test Cases',     icon: '✅' },
+    { id: 'results',       label: 'Saved Results',  icon: '💾', badge: savedResultsCount || undefined },
   ];
 
   return (
@@ -1653,6 +1656,10 @@ const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({ projectId, onBack }
       )}
 
       {/* ── BRD tab ── */}
+      {activeTab === 'results' && (
+        <ProjectSavedResults projectId={projectId} token={token} onCount={setSavedResultsCount} />
+      )}
+
       {activeTab === 'brd' && (
         <div className="space-y-4">
           <div className={`${panelCls} p-5`}>

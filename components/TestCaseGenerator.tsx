@@ -3,6 +3,7 @@ import { generateTestCases } from '../services/llmService';
 import type { TestCase } from '../types';
 import FileUploader from './FileUploader';
 import Loader from './Loader';
+import SaveToProjectButton from './SaveToProjectButton';
 import TestCaseIcon from './icons/TestCaseIcon';
 
 // ── CSV parser ──────────────────────────────────────────────────────────────
@@ -370,6 +371,13 @@ const TestCaseGenerator = React.forwardRef<TestCaseGeneratorHandle, Record<strin
                                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
                                 JSON
                             </button>
+                            <SaveToProjectButton
+                                accelerator="Test Cases"
+                                title={`Test Cases — ${file?.name ?? 'rules'} (${cases.length} cases)`}
+                                summary={`${cases.length} test cases from ${rules.length} rules`}
+                                disabled={cases.length === 0}
+                                getPayload={() => ({ file: file?.name ?? null, ruleCount: rules.length, hints, testCases: cases.slice(0, 2000) })}
+                            />
                         </div>
                     </div>
 

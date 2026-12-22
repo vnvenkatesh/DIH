@@ -4,6 +4,7 @@ import * as mammoth from 'mammoth';
 import { DataMapping, DataMappingResult, ConsolidatedDataMapping } from '../types';
 import { generateDataMap } from '../services/llmService';
 import FileUploader from './FileUploader';
+import SaveToProjectButton from './SaveToProjectButton';
 import Loader from './Loader';
 import { WordFileIcon } from './icons/WordFileIcon';
 import { XmlFileIcon } from './icons/XmlFileIcon';
@@ -524,6 +525,18 @@ const DataMappingGenerator = React.forwardRef<DataMappingGeneratorHandle, Record
               </div>
             </div>
             <div className="flex gap-2 flex-wrap">
+              <SaveToProjectButton
+                accelerator="Dynamic Fields"
+                title={`Dynamic Fields — ${docxFiles.length} template${docxFiles.length !== 1 ? 's' : ''} (${consolidated.length} fields)`}
+                summary={`${consolidated.length} unique fields${xsdFile ? `, XSD ${xsdFile.name}` : ''}`}
+                disabled={!consolidated || consolidated.length === 0}
+                getPayload={() => ({
+                  templates: docxFiles.map(f => f.name),
+                  xsd: xsdFile?.name,
+                  mappings: consolidated.slice(0, 500),
+                  generatedXml: generatedXml.slice(0, 200000),
+                })}
+              />
               <button onClick={handleDownloadCsv} className="text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-white font-medium py-1.5 px-3 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
                 CSV
               </button>

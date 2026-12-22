@@ -191,6 +191,20 @@ const accelerators = [
     accent: { bg: 'bg-sky-50 dark:bg-sky-900/20', icon: 'bg-sky-100 dark:bg-sky-800/60 text-sky-600 dark:text-sky-300', border: 'border-sky-100 dark:border-sky-800/50', tag: 'bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300' },
   },
   {
+    id: 'effortEstimate',
+    Icon: ({ className }: { className?: string }) => (
+      <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+      </svg>
+    ),
+    name: 'Effort Estimate',
+    tagline: 'Hours by role for a template programme · No AI',
+    description:
+      'Enter how many templates are in scope and their complexity mix, choose which delivery activities apply (analysis, build, SIT, UAT, vendor testing, hypercare…), and get total hours split across BA, Build, QA and PMO — manually and with our accelerators.',
+    benefit: 'Produce a defensible, editable estimate in minutes',
+    accent: { bg: 'bg-amber-50 dark:bg-amber-900/20', icon: 'bg-amber-100 dark:bg-amber-800/60 text-amber-600 dark:text-amber-300', border: 'border-amber-100 dark:border-amber-800/50', tag: 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300' },
+  },
+  {
     id: 'base64Convert',
     Icon: ({ className }: { className?: string }) => (
       <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>

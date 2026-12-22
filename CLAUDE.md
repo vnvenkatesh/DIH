@@ -28,6 +28,7 @@ AI-powered document-processing platform (Deloitte). React 19 + Vite 6 + TypeScri
 | Flow (chained pipeline) | `docs/accelerators/flow/CLAUDE.md` | `components/Flow.tsx` |
 | Projects / workspaces / companies | `docs/accelerators/projects/CLAUDE.md` | `components/Projects.tsx`, `ProjectWorkspace.tsx`, `server/routes/projects.ts`, `companies.ts` |
 | Hub Assistant (floating chatbot) | `docs/accelerators/assistant/CLAUDE.md` | `components/ChatAssistant.tsx`, `services/assistant*.ts` |
+| Effort Estimate | `docs/accelerators/effort-estimate/CLAUDE.md` | `components/EffortEstimate.tsx` |
 
 **Sidebar groups** (`App.tsx` `navEntries`): *Quality Check* = PDF Visual Compare, Test Cases, Test Data; *Forms Utilities* = Template Analyser, Accessibility Check, Base64 Convert, PII Detector & Redactor; *Build Automation* = GhostDraft.
 **Save to Project:** `components/SaveToProjectButton.tsx` is a shared button; accelerators with results use it to store a compact JSON snapshot in `project_results` (see `docs/accelerators/projects/CLAUDE.md`). New result-producing accelerators should add it.

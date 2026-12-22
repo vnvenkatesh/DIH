@@ -50,7 +50,7 @@
  * ============================================================
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import * as pdfjs from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import {
@@ -1233,6 +1233,17 @@ const Flow: React.FC = () => {
   const [activeFlow, setActiveFlow] = useState<FlowDef | null>(null);
   const [customFlows, setCustomFlows] = useState<CustomFlowSpec[]>(loadCustomFlows);
   const [building, setBuilding] = useState<{ spec: CustomFlowSpec | null } | null>(null);
+
+  // The floating assistant can open a flow: window event { flowId } (built-in or custom).
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const id = (e as CustomEvent).detail?.flowId;
+      const def = FLOWS.find(f => f.id === id) ?? (() => { const sp = loadCustomFlows().find(f => f.id === id); return sp ? specToFlowDef(sp) : undefined; })();
+      if (def) { setBuilding(null); setActiveFlow(def); }
+    };
+    window.addEventListener('dih:open-flow', onOpen);
+    return () => window.removeEventListener('dih:open-flow', onOpen);
+  }, []);
 
   const persist = (next: CustomFlowSpec[]) => {
     setCustomFlows(next);

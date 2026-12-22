@@ -39,6 +39,7 @@ import LLMWarning from './components/LLMWarning';
 import UserMenu from './components/UserMenu';
 import AiInUseIndicator from './components/AiInUseIndicator';
 import HelpPage from './components/HelpPage';
+import ChatAssistant from './components/ChatAssistant';
 import { useAuth } from './contexts/AuthContext';
 import { useSettings } from './contexts/SettingsContext';
 import type { Theme, LLMProvider } from './contexts/SettingsContext';
@@ -596,17 +597,17 @@ const App: React.FC = () => {
             <LLMWarning onGoToSettings={() => setActiveTool('settings')} />
           )}
 
-          <div className={activeTool === 'home' ? '' : 'hidden'}>
+          <div data-tool="home" className={activeTool === 'home' ? '' : 'hidden'}>
             <Home onNavigate={(tool) => goTo(tool as Tool)} />
           </div>
           {user && (<>
-          <div className={activeTool === 'projects' ? '' : 'hidden'}>
+          <div data-tool="projects" className={activeTool === 'projects' ? '' : 'hidden'}>
             <Projects
               onOpenProject={(id) => { setActiveProjectId(id); setActiveTool('projectWorkspace'); }}
               onGoToStorage={() => setActiveTool('settings')}
             />
           </div>
-          <div className={activeTool === 'projectWorkspace' ? '' : 'hidden'}>
+          <div data-tool="projectWorkspace" className={activeTool === 'projectWorkspace' ? '' : 'hidden'}>
             {activeProjectId != null && (
               <ProjectWorkspace
                 projectId={activeProjectId}
@@ -614,10 +615,10 @@ const App: React.FC = () => {
               />
             )}
           </div>
-          <div className={activeTool === 'flow' ? '' : 'hidden'}>
+          <div data-tool="flow" className={activeTool === 'flow' ? '' : 'hidden'}>
             <Flow />
           </div>
-          <div className={activeTool === 'fetchDoc' ? '' : 'hidden'}>
+          <div data-tool="fetchDoc" className={activeTool === 'fetchDoc' ? '' : 'hidden'}>
             <FetchDoc
               initialUrl={fetchDocInit?.url}
               initialBearerToken={fetchDocInit?.bearerToken}
@@ -625,52 +626,52 @@ const App: React.FC = () => {
               initialMethod="POST"
             />
           </div>
-          <div className={activeTool === 'cluster' ? '' : 'hidden'}>
+          <div data-tool="cluster" className={activeTool === 'cluster' ? '' : 'hidden'}>
             <Cluster onCompareRequest={handleCompareRequest} />
           </div>
-          <div className={activeTool === 'pdfCompare' ? '' : 'hidden'}>
+          <div data-tool="pdfCompare" className={activeTool === 'pdfCompare' ? '' : 'hidden'}>
             <PdfCompare initialFiles={filesToCompare} onInitialFilesConsumed={handleCompareFilesConsumed} />
           </div>
-          <div className={activeTool === 'pdfVisualCompare' ? '' : 'hidden'}>
+          <div data-tool="pdfVisualCompare" className={activeTool === 'pdfVisualCompare' ? '' : 'hidden'}>
             <PdfVisualCompare />
           </div>
-          <div className={activeTool === 'dataMappingGenerator' ? '' : 'hidden'}>
+          <div data-tool="dataMappingGenerator" className={activeTool === 'dataMappingGenerator' ? '' : 'hidden'}>
             <DataMappingGenerator />
           </div>
-          <div className={activeTool === 'xpathExtractor' ? '' : 'hidden'}>
+          <div data-tool="xpathExtractor" className={activeTool === 'xpathExtractor' ? '' : 'hidden'}>
             <XPathExtractor />
           </div>
-          <div className={activeTool === 'syntheticDataGenerator' ? '' : 'hidden'}>
+          <div data-tool="syntheticDataGenerator" className={activeTool === 'syntheticDataGenerator' ? '' : 'hidden'}>
             <SyntheticDataGenerator />
           </div>
-          <div className={activeTool === 'layoutRecommendation' ? '' : 'hidden'}>
+          <div data-tool="layoutRecommendation" className={activeTool === 'layoutRecommendation' ? '' : 'hidden'}>
             <LayoutRecommendation />
           </div>
-          <div className={activeTool === 'accessibilityScorer' ? '' : 'hidden'}>
+          <div data-tool="accessibilityScorer" className={activeTool === 'accessibilityScorer' ? '' : 'hidden'}>
             <AccessibilityScorer />
           </div>
-          <div className={activeTool === 'templateAnalyser' ? '' : 'hidden'}>
+          <div data-tool="templateAnalyser" className={activeTool === 'templateAnalyser' ? '' : 'hidden'}>
             <TemplateAnalyser />
           </div>
-          <div className={activeTool === 'businessRulesExtractor' ? '' : 'hidden'}>
+          <div data-tool="businessRulesExtractor" className={activeTool === 'businessRulesExtractor' ? '' : 'hidden'}>
             <BusinessRulesExtractor />
           </div>
-          <div className={activeTool === 'testCaseGenerator' ? '' : 'hidden'}>
+          <div data-tool="testCaseGenerator" className={activeTool === 'testCaseGenerator' ? '' : 'hidden'}>
             <TestCaseGenerator />
           </div>
-          <div className={activeTool === 'ghostDraftGenerator' ? '' : 'hidden'}>
+          <div data-tool="ghostDraftGenerator" className={activeTool === 'ghostDraftGenerator' ? '' : 'hidden'}>
             <GhostDraftGenerator />
           </div>
-          <div className={activeTool === 'pdfValidator' ? '' : 'hidden'}>
+          <div data-tool="pdfValidator" className={activeTool === 'pdfValidator' ? '' : 'hidden'}>
             <PdfValidator />
           </div>
-          <div className={activeTool === 'base64Convert' ? '' : 'hidden'}>
+          <div data-tool="base64Convert" className={activeTool === 'base64Convert' ? '' : 'hidden'}>
             <Base64Convert />
           </div>
-          <div className={activeTool === 'piiRedactor' ? '' : 'hidden'}>
+          <div data-tool="piiRedactor" className={activeTool === 'piiRedactor' ? '' : 'hidden'}>
             <PiiRedactor />
           </div>
-          <div className={activeTool === 'apiDocs' ? '' : 'hidden'}>
+          <div data-tool="apiDocs" className={activeTool === 'apiDocs' ? '' : 'hidden'}>
             <ApiDocs />
           </div>
           {activeTool === 'settings' && <SettingsPage />}
@@ -678,6 +679,13 @@ const App: React.FC = () => {
           </>)}
         </main>
       </div>
+      {user && (
+        <ChatAssistant
+          activeTool={activeTool}
+          onNavigate={(t) => setActiveTool(t as Tool)}
+          onSetting={(partial) => saveSettings(partial)}
+        />
+      )}
     </div>
   );
 };

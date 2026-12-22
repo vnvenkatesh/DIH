@@ -39,3 +39,9 @@ Imports shared `llmService` but must not edit it; new step logic goes in `FLOW_R
 
 ## PII redaction step
 `template-testing` and `rationalize-compare` start with an optional `redact-pii` step (user chooses include/skip). `redactDocumentText()` (Flow-local; uses `services/piiDetectionService.ts`, rule-based, default categories, no AI, no OCR) masks PII as `[SSN]`-style tags. Template flow: stores `sourceDocText`, which `extract-rules` uses instead of re-extracting. Rationalise flow: stores `redactedPdfTexts` (by file index), used by `group-documents` and therefore by `semantic-comparison`. `document-mapping` has no such step (it sends DOCX HTML / raw PDF base64). Summary counts live in `shared.piiSummary`.
+
+## Custom flows (user-built)
+- `components/FlowBuilder.tsx`: builder UI + `checkSpec()` (pure validation). `components/Flow.tsx`: `BLOCKS` registry (10 blocks, each re-using an existing `FLOW_RUNNERS` runner and the step's title/description/mid-input/result renderer via `from: [flowId, stepId]`), `FILE_INPUTS`, `specToFlowDef()`, `loadCustomFlows()`.
+- A custom flow is stored in localStorage `dih_custom_flows` as `{id, name, description, steps:[{blockId, optional}]}` (per browser, not in the DB). `FlowDef.custom = true` makes `FlowRunner` take runners/renderers from `BLOCKS` instead of `FLOW_RUNNERS[flow.id]`.
+- Each block declares `requires` / `provides` data keys. A `requires` key that is a file key (`sourceDocFile`, `xsdFile`, `docxFile`, `pdfFiles`) becomes an upload; any other key must be provided by an earlier step, else the step shows an error and Save is disabled. Redact-PII blocks warn if placed after a step that reads the document. Each step can be flagged optional (reuses the include/skip pause). Each block can be used once.
+- To add a block for a new accelerator: add its runner to `FLOW_RUNNERS` (and a step to some `FLOWS` entry for its text/renderer), then one `mkBlock(...)` line in `BLOCKS`.

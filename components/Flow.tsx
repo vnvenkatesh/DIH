@@ -64,6 +64,7 @@ import { generateMockedXmlsFromTestCases } from '../services/mockedXmlsService';
 import { SETTINGS_STORAGE_KEY } from '../contexts/SettingsContext';
 import { PII_CATEGORIES, PII_TAGS, assemblePageText, findPii, redactText } from '../services/piiDetectionService';
 import type { PiiCategoryId } from '../services/piiDetectionService';
+import FlowBuilder, { BlockMeta, CustomFlowSpec, checkSpec } from './FlowBuilder';
 import type { BusinessRule, TestCase, MockedXmlBundle, DataMapping, XPathMapping } from '../types';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -83,6 +84,7 @@ interface FlowStepDef  {
 interface FlowDef {
   id: string; name: string; tagline: string; description: string;
   color: 'indigo' | 'emerald' | 'violet';
+  custom?: boolean;                // user-built flow: steps are BLOCKS, not FLOW_RUNNERS entries
   inputs: FlowInput[];
   steps: FlowStepDef[];
 }
@@ -687,6 +689,71 @@ function renderStepResult(flowId: string, stepId: string, _result: any, shared: 
   return null;
 }
 
+// ── Custom flows: block registry ──────────────────────────────────────────────
+// Each block re-uses an existing step runner/renderer, so a custom flow behaves exactly like the built-in
+// flows. `requires` keys are either file inputs (FILE_INPUTS) or outputs (`provides`) of earlier blocks.
+
+interface BlockDef extends BlockMeta {
+  runner: StepRunner;
+  from: [string, string];          // [flowId, stepId] the title/description/mid-input/result renderer come from
+  requiresMidInput?: MidFlowInput;
+}
+
+const flowStep = (flowId: string, stepId: string): FlowStepDef => FLOWS.find(f => f.id === flowId)!.steps.find(s => s.id === stepId)!;
+const flowInput = (flowId: string, inputId: string): FlowInput => FLOWS.find(f => f.id === flowId)!.inputs.find(i => i.id === inputId)!;
+
+const FILE_INPUTS: Record<string, FlowInput> = {
+  sourceDocFile: flowInput('template-testing', 'sourceDocFile'),
+  xsdFile:       flowInput('template-testing', 'xsdFile'),
+  docxFile:      flowInput('document-mapping', 'docxFile'),
+  pdfFiles:      flowInput('rationalize-compare', 'pdfFiles'),
+};
+
+function mkBlock(id: string, group: string, from: [string, string], requires: string[], provides: string[], title?: string): BlockDef {
+  const st = flowStep(from[0], from[1]);
+  return {
+    id, group, from, requires, provides,
+    title: title ?? st.title, description: st.description, optional: st.optional,
+    requiresMidInput: st.requiresMidInput, runner: FLOW_RUNNERS[from[0]][from[1]],
+  };
+}
+
+const BLOCKS: BlockDef[] = [
+  mkBlock('redact-pii',          'PII Detector & Redactor',  ['template-testing', 'redact-pii'],     ['sourceDocFile'],              ['sourceDocText', 'piiSummary'], 'Redact PII (one document)'),
+  mkBlock('redact-pii-multi',    'PII Detector & Redactor',  ['rationalize-compare', 'redact-pii'],  ['pdfFiles'],                   ['redactedPdfTexts', 'piiSummary'], 'Redact PII (several PDFs)'),
+  mkBlock('extract-rules',       'Business Rules Extractor', ['template-testing', 'extract-rules'],  ['sourceDocFile'],              ['businessRules']),
+  mkBlock('generate-test-cases', 'Test Cases',               ['template-testing', 'generate-test-cases'], ['businessRules'],         ['testCases']),
+  mkBlock('generate-xml-bundles','Test Data',                ['template-testing', 'generate-xml-bundles'], ['testCases', 'xsdFile'], ['xmlBundles']),
+  mkBlock('output-validator',    'PDF Validator',            ['template-testing', 'output-validator'], ['xmlBundles', 'testCases'],  ['validatorReady']),
+  mkBlock('data-mapping',        'Data Mapping Generator',   ['document-mapping', 'data-mapping'],   ['docxFile', 'xsdFile'],        ['dataMappings', 'generatedXml']),
+  mkBlock('xpath-extraction',    'XPath Extractor',          ['document-mapping', 'xpath-extraction'], ['generatedXml'],             ['xpathMappings']),
+  mkBlock('group-documents',     'Cluster',                  ['rationalize-compare', 'group-documents'], ['pdfFiles'],               ['extractedDocs', 'selectedPair', 'pairSimilarity']),
+  mkBlock('semantic-comparison', 'PDF Compare',              ['rationalize-compare', 'semantic-comparison'], ['extractedDocs', 'selectedPair'], ['comparisonResult']),
+];
+const BLOCK_BY_ID = new Map(BLOCKS.map(b => [b.id, b]));
+const FILE_KEY_LABELS: Record<string, string> = Object.fromEntries(Object.entries(FILE_INPUTS).map(([k, v]) => [k, v.label]));
+
+const CUSTOM_FLOWS_KEY = 'dih_custom_flows';
+function loadCustomFlows(): CustomFlowSpec[] {
+  try { const v = JSON.parse(localStorage.getItem(CUSTOM_FLOWS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+/** Turns a saved spec into a runnable FlowDef (files needed are derived from the chosen steps). */
+function specToFlowDef(spec: CustomFlowSpec): FlowDef {
+  const chk = checkSpec(BLOCKS, FILE_KEYS_FOR_CHECK, spec.steps);
+  return {
+    id: spec.id, name: spec.name, custom: true, color: 'indigo',
+    tagline: spec.steps.map(s => BLOCK_BY_ID.get(s.blockId)?.group ?? s.blockId).filter((g, i, a) => a.indexOf(g) === i).join(' → '),
+    description: spec.description || 'Custom flow.',
+    inputs: chk.files.map(k => FILE_INPUTS[k]),
+    steps: spec.steps.filter(s => BLOCK_BY_ID.has(s.blockId)).map(s => {
+      const b = BLOCK_BY_ID.get(s.blockId)!;
+      return { id: b.id, title: b.title, description: b.description, optional: s.optional, requiresMidInput: b.requiresMidInput };
+    }),
+  };
+}
+const FILE_KEYS_FOR_CHECK = FILE_KEY_LABELS;
+
 // ── Color Maps ────────────────────────────────────────────────────────────────
 
 const COLOR = {
@@ -718,15 +785,22 @@ const COLOR = {
 
 // ── FlowSelector ──────────────────────────────────────────────────────────────
 
-const FlowSelector: React.FC<{ onSelect: (flow: FlowDef) => void }> = ({ onSelect }) => (
+const FlowSelector: React.FC<{
+  onSelect: (flow: FlowDef) => void;
+  customFlows: CustomFlowSpec[];
+  onCreate: () => void;
+  onEdit: (spec: CustomFlowSpec) => void;
+  onDelete: (spec: CustomFlowSpec) => void;
+}> = ({ onSelect, customFlows, onCreate, onEdit, onDelete }) => (
   <div>
     <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-1">Flows</h2>
     <p className="text-sm text-slate-500 dark:text-slate-400 mb-8">
       Pre-built pipelines that chain multiple accelerators together — upload once, get all outputs automatically.
     </p>
     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-      {FLOWS.map(flow => {
+      {[...FLOWS, ...customFlows.map(specToFlowDef)].map(flow => {
         const c = COLOR[flow.color];
+        const spec = flow.custom ? customFlows.find(x => x.id === flow.id) : undefined;
         return (
           <div key={flow.id} className={`bg-white dark:bg-slate-800 rounded-xl border-l-4 ${c.border} shadow-sm hover:shadow-md transition-shadow p-5 flex flex-col`}>
             <div className="flex items-start justify-between mb-3">
@@ -748,9 +822,22 @@ const FlowSelector: React.FC<{ onSelect: (flow: FlowDef) => void }> = ({ onSelec
             <button onClick={() => onSelect(flow)} className={`w-full py-2 rounded-lg text-sm font-semibold transition-colors ${c.btn}`}>
               Start Flow →
             </button>
+            {spec && (
+              <div className="flex gap-4 justify-center mt-2 text-xs">
+                <span className="text-slate-400">Custom flow</span>
+                <button onClick={() => onEdit(spec)} className="text-indigo-500 hover:underline">Edit</button>
+                <button onClick={() => onDelete(spec)} className="text-red-500 hover:underline">Delete</button>
+              </div>
+            )}
           </div>
         );
       })}
+      <button onClick={onCreate}
+        className="rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-indigo-400 hover:bg-indigo-50/40 dark:hover:bg-indigo-900/10 p-5 flex flex-col items-center justify-center text-center min-h-[160px] transition-colors">
+        <span className="text-3xl text-indigo-500 leading-none mb-2">+</span>
+        <span className="font-semibold text-slate-800 dark:text-slate-100">Create a custom flow</span>
+        <span className="text-xs text-slate-500 dark:text-slate-400 mt-1">Choose accelerator steps and chain them in your own order</span>
+      </button>
     </div>
   </div>
 );
@@ -899,7 +986,7 @@ const FlowRunner: React.FC<{ flow: FlowDef; onBack: () => void }> = ({ flow, onB
       updateStep(step.id, { status: 'running' });
       setPauseState(null);
       try {
-        const runner = FLOW_RUNNERS[flow.id]?.[step.id];
+        const runner = flow.custom ? BLOCK_BY_ID.get(step.id)?.runner : FLOW_RUNNERS[flow.id]?.[step.id];
         if (!runner) throw new Error(`No runner defined for step "${step.id}"`);
         const result  = await runner(sharedRef.current);
         sharedRef.current = { ...sharedRef.current, ...result };
@@ -1073,7 +1160,7 @@ const FlowRunner: React.FC<{ flow: FlowDef; onBack: () => void }> = ({ flow, onB
                   {/* Result (expandable) */}
                   {state.status === 'done' && expanded && (
                     <div className="mt-3 bg-slate-50 dark:bg-slate-800/60 rounded-lg p-4">
-                      {renderStepResult(flow.id, step.id, state.result, sharedRef.current)}
+                      {(() => { const f = flow.custom ? BLOCK_BY_ID.get(step.id)?.from : undefined; return renderStepResult(f ? f[0] : flow.id, f ? f[1] : step.id, state.result, sharedRef.current); })()}
                     </div>
                   )}
 
@@ -1144,9 +1231,32 @@ const FlowRunner: React.FC<{ flow: FlowDef; onBack: () => void }> = ({ flow, onB
 
 const Flow: React.FC = () => {
   const [activeFlow, setActiveFlow] = useState<FlowDef | null>(null);
+  const [customFlows, setCustomFlows] = useState<CustomFlowSpec[]>(loadCustomFlows);
+  const [building, setBuilding] = useState<{ spec: CustomFlowSpec | null } | null>(null);
+
+  const persist = (next: CustomFlowSpec[]) => {
+    setCustomFlows(next);
+    try { localStorage.setItem(CUSTOM_FLOWS_KEY, JSON.stringify(next)); } catch { /* storage full/blocked: kept in memory only */ }
+  };
+
+  if (building) {
+    return (
+      <FlowBuilder
+        blocks={BLOCKS} fileKeys={FILE_KEY_LABELS} initial={building.spec}
+        onCancel={() => setBuilding(null)}
+        onSave={spec => {
+          persist(customFlows.some(f => f.id === spec.id) ? customFlows.map(f => (f.id === spec.id ? spec : f)) : [...customFlows, spec]);
+          setBuilding(null);
+        }}
+      />
+    );
+  }
   return activeFlow
     ? <FlowRunner flow={activeFlow} onBack={() => setActiveFlow(null)} />
-    : <FlowSelector onSelect={setActiveFlow} />;
+    : <FlowSelector onSelect={setActiveFlow} customFlows={customFlows}
+        onCreate={() => setBuilding({ spec: null })}
+        onEdit={spec => setBuilding({ spec })}
+        onDelete={spec => { if (window.confirm(`Delete the custom flow “${spec.name}”?`)) persist(customFlows.filter(f => f.id !== spec.id)); }} />;
 };
 
 export default Flow;

@@ -32,3 +32,11 @@ Blended rate (USD/h, default 80; all hours incl. PMO) and contingency % (default
 - Possible follow-ups: import tier counts from a Cluster run; named assumption profiles; per-level rates; editable phase durations.
 
 - **Core per-form activities are locked:** Analyze & document (25%), Build (55%), Unit test (20%) are mandatory and together equal the per-form hours (6/12/30/60); the share must total 100% (shown on the Activities tab). Rationalize, Dynamic fields and Business rules are optional extras, each a % of the per-form hours added **on top** (default on: +5/+10/+10%).
+
+## Staffing rules (Resources & Timeline)
+Delivery roles are functional (Dev / QA / BA) × level; the rules in `staffRules()` + `buildPlan()` decide which exist. Size = delivery hours (BA+Build+QA incl. independent QA; ~25 h/form with defaults, so accelerators shift the thresholds). All editable under "Staffing rules", with a live table of what the rules give at 100 / 250 / 500 / 1000 / 2000 forms.
+- **Seniors** per function = 1 + floor(log2(size / base 2,500 h) / step): Dev & QA step 1.6 doublings, BA step 3 → 100 forms: 1/1/1; 500: 2 Dev, 2 QA, 1 BA; 1000: 2–3 Dev, 2 QA, 2 BA.
+- **Leads:** one combined Dev + QA Lead below 8,000 h; separate Dev Lead and QA Lead from 8,000 h; BA Lead **and** Delivery Lead from 16,000 h. Below that the BA lead share goes to the Senior BA.
+- **Juniors:** the remaining hours (pyramid 10/30/60 per function). A Junior Dev/QA/BA role exists only if it carries ≥ 360 h; otherwise the senior absorbs that work (so 100 forms → junior devs only).
+- **Manager (PMO):** added when seniors + juniors exceed 4; 10–40 h/week on the same size scale as the Senior Manager. **Delivery Lead:** 30 h/week, counted in PMO hours.
+- PMO roles (Senior Manager, Manager, MD, Architect, Delivery Lead) are one person each, all months. Duration mode sizes juniors / independent QA by hours; seniors and leads follow the rules. Team mode takes a headcount per visible role (first switch starts from the recommended team).

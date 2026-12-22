@@ -9,7 +9,7 @@
 //   counted activity      = count × hours each                                (Integration, Vendor testing: every one adds effort)
 //   each activity's hours are split BA / Build / QA; independent QA = % of Build; PMO (Senior Manager, MD, Architect) comes from the timeline
 //   "with accelerators"   = each activity's hours reduced by its saving %
-// Resources & timeline: delivery hours (BA+Build+QA) are spread over a Lead / Senior / Junior pyramid, PMO roles and an independent QA team sit alongside.
+// Resources & timeline: delivery hours (BA+Build+QA) are spread over a Lead / Senior / Junior pyramid, functional roles (Dev / QA / BA) by level follow size rules; PMO roles and an independent QA team sit alongside.
 // Each role is on the project for a window (default: Manager and Lead throughout, Senior joins late and stays, Junior joins later
 // and leaves early). People = role hours / (window months x hours per person per month, default 180), shown month by month.
 // Phases (incl. Integration and Vendor testing as their own bars) overlap 25 % with durations proportional to their hours: a tentative plan.
@@ -129,40 +129,73 @@ export function computeEstimate(acts: Activity[], formHours: number, iqaPct: num
 // ── Resources & timeline ─────────────────────────────────────────────────────
 
 type Level = 'lead' | 'senior' | 'junior';
-type RoleKey = 'mgr' | 'md' | 'arch' | Level | 'iqa';
+type Fn = 'ba' | 'dev' | 'qa';
+type Group = 'pmo' | Level | 'iqa';
+type RoleKey = 'mgr' | 'manager' | 'md' | 'arch' | 'dlead' | 'lead_dq' | 'lead_dev' | 'lead_qa' | 'lead_ba' | 'sr_dev' | 'sr_qa' | 'sr_ba' | 'jr_dev' | 'jr_qa' | 'jr_ba' | 'iqa';
 const LEVELS: { id: Level; label: string }[] = [{ id: 'lead', label: 'Lead' }, { id: 'senior', label: 'Senior' }, { id: 'junior', label: 'Junior' }];
-const ROLE_ROWS: { id: RoleKey; label: string; color: string }[] = [
-    { id: 'mgr', label: 'Senior Manager (PMO)', color: 'bg-slate-500' }, { id: 'md', label: 'Managing Director', color: 'bg-slate-400' },
-    { id: 'arch', label: 'Architect', color: 'bg-purple-500' },
-    { id: 'lead', label: 'Lead', color: 'bg-indigo-500' }, { id: 'senior', label: 'Senior', color: 'bg-sky-500' }, { id: 'junior', label: 'Junior', color: 'bg-emerald-500' },
-    { id: 'iqa', label: 'Independent QA', color: 'bg-amber-500' },
+const ROLE_DEFS: { id: RoleKey; label: string; color: string; group: Group }[] = [
+    { id: 'mgr', label: 'Senior Manager (PMO)', color: 'bg-slate-600', group: 'pmo' },
+    { id: 'manager', label: 'Manager', color: 'bg-slate-500', group: 'pmo' },
+    { id: 'md', label: 'Managing Director', color: 'bg-slate-400', group: 'pmo' },
+    { id: 'arch', label: 'Architect', color: 'bg-purple-500', group: 'pmo' },
+    { id: 'dlead', label: 'Delivery Lead', color: 'bg-fuchsia-500', group: 'pmo' },
+    { id: 'lead_dq', label: 'Dev + QA Lead', color: 'bg-indigo-600', group: 'lead' },
+    { id: 'lead_dev', label: 'Dev Lead', color: 'bg-indigo-500', group: 'lead' },
+    { id: 'lead_qa', label: 'QA Lead', color: 'bg-indigo-400', group: 'lead' },
+    { id: 'lead_ba', label: 'BA Lead', color: 'bg-indigo-300', group: 'lead' },
+    { id: 'sr_dev', label: 'Senior Dev', color: 'bg-sky-600', group: 'senior' },
+    { id: 'sr_qa', label: 'Senior QA', color: 'bg-sky-500', group: 'senior' },
+    { id: 'sr_ba', label: 'Senior BA', color: 'bg-sky-400', group: 'senior' },
+    { id: 'jr_dev', label: 'Junior Dev', color: 'bg-emerald-600', group: 'junior' },
+    { id: 'jr_qa', label: 'Junior QA', color: 'bg-emerald-500', group: 'junior' },
+    { id: 'jr_ba', label: 'Junior BA', color: 'bg-emerald-400', group: 'junior' },
+    { id: 'iqa', label: 'Independent QA', color: 'bg-amber-500', group: 'iqa' },
 ];
-const PMO_IDS: RoleKey[] = ['mgr', 'md', 'arch'];
+const WIN_GROUPS: { id: Exclude<Group, 'pmo'>; label: string; color: string }[] = [
+    { id: 'lead', label: 'Leads', color: 'bg-indigo-500' }, { id: 'senior', label: 'Seniors', color: 'bg-sky-500' },
+    { id: 'junior', label: 'Juniors', color: 'bg-emerald-500' }, { id: 'iqa', label: 'Independent QA', color: 'bg-amber-500' },
+];
 const WEEKS_PER_MONTH = 4.345;
 
 interface Win { start: number; end: number }   // % of the project duration
-const DEFAULT_WINDOWS: Record<RoleKey, Win> = {
-    mgr: { start: 0, end: 100 }, md: { start: 0, end: 100 }, arch: { start: 0, end: 100 },   // PMO across all months
+const DEFAULT_WINDOWS: Record<Group, Win> = {
+    pmo: { start: 0, end: 100 },       // PMO across all months
     lead: { start: 0, end: 100 },      // joins early, stays throughout
     senior: { start: 20, end: 100 },   // joins slightly late, continues
     junior: { start: 35, end: 85 },    // joins late, drops early
     iqa: { start: 40, end: 100 },      // independent end-to-end QA joins once build is well under way
 };
 
-/** PMO assumptions: one Senior Manager throughout (hours/week grow with project size), MD oversight, and an Architect on very large projects. */
-interface PmoCfg { smMin: number; smMax: number; sizeLow: number; sizeHigh: number; mdPerMonth: number; archAbove: number; archMin: number; archMax: number }
-const DEFAULT_PMO: PmoCfg = { smMin: 20, smMax: 40, sizeLow: 2000, sizeHigh: 10000, mdPerMonth: 4, archAbove: 10000, archMin: 20, archMax: 40 };
+/** PMO assumptions: one Senior Manager throughout (hours/week grow with project size), a Manager once the team is bigger than a few people,
+ *  MD oversight, an Architect on very large projects and a Delivery Lead on the biggest ones. */
+interface PmoCfg { smMin: number; smMax: number; sizeLow: number; sizeHigh: number; mdPerMonth: number; archAbove: number; archMin: number; archMax: number; mgrMin: number; mgrMax: number; mgrAfter: number; dleadPerWeek: number }
+const DEFAULT_PMO: PmoCfg = { smMin: 20, smMax: 40, sizeLow: 2000, sizeHigh: 10000, mdPerMonth: 4, archAbove: 10000, archMin: 20, archMax: 40, mgrMin: 10, mgrMax: 40, mgrAfter: 4, dleadPerWeek: 30 };
 const ramp = (x: number, a: number, b: number) => (b <= a ? (x >= b ? 1 : 0) : Math.min(1, Math.max(0, (x - a) / (b - a))));
 
-function pmoHours(delivery: number, Dm: number, c: PmoCfg) {
+function pmoHours(delivery: number, Dm: number, c: PmoCfg, managerOn: boolean, dleadOn: boolean) {
     const weeks = Dm * WEEKS_PER_MONTH;
-    const smPerWeek = delivery > 0 ? c.smMin + (c.smMax - c.smMin) * ramp(delivery, c.sizeLow, c.sizeHigh) : 0;
+    const r = ramp(delivery, c.sizeLow, c.sizeHigh);
+    const smPerWeek = delivery > 0 ? c.smMin + (c.smMax - c.smMin) * r : 0;
+    const managerPerWeek = managerOn ? c.mgrMin + (c.mgrMax - c.mgrMin) * r : 0;
     const archPerWeek = delivery > c.archAbove ? c.archMin + (c.archMax - c.archMin) * ramp(delivery, c.archAbove, c.archAbove * 2) : 0;
-    const sm = smPerWeek * weeks, md = delivery > 0 ? c.mdPerMonth * Dm : 0, arch = archPerWeek * weeks;
-    return { smPerWeek, archPerWeek, sm, md, arch, total: sm + md + arch };
+    const sm = smPerWeek * weeks, manager = managerPerWeek * weeks, md = delivery > 0 ? c.mdPerMonth * Dm : 0, arch = archPerWeek * weeks, dlead = dleadOn ? c.dleadPerWeek * weeks : 0;
+    return { smPerWeek, managerPerWeek, archPerWeek, sm, manager, md, arch, dlead, total: sm + manager + md + arch + dlead };
 }
 
-interface PlanOpts { mode: 'duration' | 'team'; durMonths: number; team: Record<RoleKey, number>; hoursPerMonth: number; pyramid: Record<Level, number>; windows: Record<RoleKey, Win>; pmo: PmoCfg }
+/** Staffing rules. Size = delivery hours. Seniors per function grow with every doubling of size (a log scale, so growth is exponential in scope):
+ *  Dev / QA seniors = 1 + floor(log2(size / base) / stepDevQa), BA seniors use a wider step. One combined Dev + QA lead for small projects, separate leads above
+ *  `leadSplitAt`, and a BA Lead plus a Delivery Lead above `baLeadAt`. A junior role exists only when it carries at least `minJunior` hours. */
+interface StaffCfg { baseHours: number; stepDevQa: number; stepBa: number; leadSplitAt: number; baLeadAt: number; minJunior: number }
+const DEFAULT_STAFF: StaffCfg = { baseHours: 2500, stepDevQa: 1.6, stepBa: 3, leadSplitAt: 8000, baLeadAt: 16000, minJunior: 360 };
+
+function staffRules(H: number, c: StaffCfg) {
+    const k = H > 0 ? Math.max(0, Math.log2(Math.max(H, 1e-9) / Math.max(1, c.baseHours))) : 0;
+    const n = (step: number) => 1 + Math.floor(k / Math.max(0.1, step));
+    const top = H >= c.baLeadAt;
+    return { leadMode: (top ? 'top' : H >= c.leadSplitAt ? 'split' : 'combined') as 'combined' | 'split' | 'top', nDev: n(c.stepDevQa), nQa: n(c.stepDevQa), nBa: n(c.stepBa), dlead: top };
+}
+
+interface PlanOpts { mode: 'duration' | 'team'; durMonths: number; team: Record<RoleKey, number>; hoursPerMonth: number; pyramid: Record<Level, number>; windows: Record<Group, Win>; pmo: PmoCfg; staff: StaffCfg }
 interface PlacedPhase { id: PhaseId; label: string; color: string; hours: number; start: number; end: number }
 
 /** Lays phases out (durations proportional to hours, 25 % overlap, hypercare after release) scaled to `D` weeks. */
@@ -190,13 +223,31 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
     const share: Record<Level, number> = { lead: o.pyramid.lead / psum, senior: o.pyramid.senior / psum, junior: o.pyramid.junior / psum };
     const hpm = Math.max(1, o.hoursPerMonth);
     const delivery = t.ba + t.build + t.qa;
-    const levelBase = t.ba + t.build + (t.qa - t.iqa);     // everything except the independent QA team
-    const deliv: Record<RoleKey, number> = { mgr: 0, md: 0, arch: 0, lead: levelBase * share.lead, senior: levelBase * share.senior, junior: levelBase * share.junior, iqa: t.iqa };
-    const FIT: RoleKey[] = ['lead', 'senior', 'junior', 'iqa'];
+    const F: Record<Fn, number> = { ba: t.ba, dev: t.build, qa: t.qa - t.iqa };   // function hours, independent QA excluded
+    const sr = staffRules(delivery, o.staff);
+
+    // Hours per delivery role, tagged by function. Level shares come from the pyramid; the rules decide which roles exist.
+    const H: Partial<Record<RoleKey, Record<Fn, number>>> = {};
+    const add = (id: RoleKey, fn: Fn, h: number) => { if (h <= 0) return; if (!H[id]) H[id] = { ba: 0, dev: 0, qa: 0 }; H[id]![fn] += h; };
+    const lv = (fn: Fn, L: Level) => F[fn] * share[L];
+    if (sr.leadMode === 'combined') { add('lead_dq', 'dev', lv('dev', 'lead')); add('lead_dq', 'qa', lv('qa', 'lead')); }
+    else { add('lead_dev', 'dev', lv('dev', 'lead')); add('lead_qa', 'qa', lv('qa', 'lead')); }
+    add(sr.leadMode === 'top' ? 'lead_ba' : 'sr_ba', 'ba', lv('ba', 'lead'));
+    (['ba', 'dev', 'qa'] as Fn[]).forEach(fn => {
+        const sid = `sr_${fn}` as RoleKey, jid = `jr_${fn}` as RoleKey;
+        add(sid, fn, lv(fn, 'senior'));
+        const jh = lv(fn, 'junior');
+        add(jh >= o.staff.minJunior ? jid : sid, fn, jh);    // too little junior work → absorbed by the senior
+    });
+    const ruleN: Partial<Record<RoleKey, number>> = { sr_dev: sr.nDev, sr_qa: sr.nQa, sr_ba: sr.nBa };
+    const hoursOf = (id: RoleKey) => (id === 'iqa' ? t.iqa : H[id] ? H[id]!.ba + H[id]!.dev + H[id]!.qa : 0);
+    const defOf = (id: RoleKey) => ROLE_DEFS.find(d => d.id === id)!;
+    const dIds = ROLE_DEFS.filter(d => d.group !== 'pmo' && hoursOf(d.id) > 1e-9).map(d => d.id);
+
     // Joins/leaves snap to whole months so each month shows who is on the project.
-    const win = (r: RoleKey, Dm: number) => {
+    const win = (id: RoleKey, Dm: number) => {
         const nM = Dm > 0 ? Math.max(1, Math.ceil(Dm - 1e-9)) : 0;
-        const w = o.windows[r];
+        const w = o.windows[defOf(id).group];
         const startM = w.start <= 0 ? 0 : Math.min(nM - 1, Math.round((Dm * w.start) / 100));
         const endM = w.end >= 100 ? nM : Math.min(nM, Math.max(startM + 1, Math.round((Dm * w.end) / 100)));
         return { startM, endM, winM: Math.max(1, endM - startM), nM };
@@ -206,44 +257,59 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
     let Dm = o.durMonths;
     if (o.mode === 'team') {
         Dm = 0;
-        if (FIT.some(id => deliv[id] > 0)) {
+        if (dIds.length) {
             for (let n = 1; n <= 240; n++) {
                 Dm = n;
-                if (FIT.every(id => deliv[id] <= o.team[id] * hpm * win(id, n).winM + 1e-6)) break;
+                if (dIds.every(id => hoursOf(id) <= (o.team[id] ?? 1) * hpm * win(id, n).winM + 1e-6)) break;
             }
         }
     }
     const D = Dm * WEEKS_PER_MONTH;
-    const pm = pmoHours(delivery, Dm, o.pmo);
-    const roleHoursTotal: Record<RoleKey, number> = { ...deliv, mgr: pm.sm, md: pm.md, arch: pm.arch };
     const placed = schedule(phases, D);
     const nM = win('mgr', Dm).nM;
 
-    const all = ROLE_ROWS.filter(r => (r.id !== 'arch' && r.id !== 'iqa') || roleHoursTotal[r.id] > 0).map(r => {
-        const hours = roleHoursTotal[r.id];
-        const { startM, endM, winM } = win(r.id, Dm);
+    const mk = (id: RoleKey, hours: number, headsOf: (fte: number) => number) => {
+        const d = defOf(id);
+        const { startM, endM, winM } = win(id, Dm);
         const fte = hours / (winM * hpm);
-        // PMO roles are always one person (part-time); delivery roles follow the duration / team inputs.
-        const heads = PMO_IDS.includes(r.id) ? (hours > 0 ? 1 : 0) : o.mode === 'duration' ? (hours > 0 ? Math.max(1, Math.ceil(fte - 1e-9)) : 0) : o.team[r.id];
+        const heads = headsOf(fte);
         const monthHeads: number[] = [], monthHours: number[] = [];
         for (let m = 0; m < nM; m++) {
             const overlap = Math.max(0, Math.min(m + 1, endM) - Math.max(m, startM));
             monthHeads.push(overlap > 1e-6 && hours > 0 ? heads : 0);
             monthHours.push(hours * (overlap / winM));
         }
-        const level = LEVELS.some(l => l.id === r.id) ? (r.id as Level) : null;
-        const hoursByRole = level ? { ba: t.ba * share[level], build: t.build * share[level], qa: (t.qa - t.iqa) * share[level] }
-            : r.id === 'iqa' ? { ba: 0, build: 0, qa: t.iqa } : { ba: 0, build: 0, qa: 0 };
-        return { id: r.id, label: r.label, color: r.color, share: level ? share[level] : 0, hours, fte, heads, util: heads > 0 ? fte / heads : 0, startM, endM, monthHeads, monthHours, hoursByRole };
+        const e = H[id];
+        const hoursByRole = id === 'iqa' ? { ba: 0, build: 0, qa: t.iqa } : e ? { ba: e.ba, build: e.dev, qa: e.qa } : { ba: 0, build: 0, qa: 0 };
+        return { id, label: d.label, color: d.color, group: d.group, hours, fte, heads, util: heads > 0 ? fte / heads : 0, startM, endM, monthHeads, monthHours, hoursByRole };
+    };
+    const full = (fte: number) => Math.max(1, Math.ceil(fte - 1e-9));
+    const delivRows = dIds.map(id => {
+        const g = defOf(id).group;
+        return mk(id, hoursOf(id), fte => {
+            if (o.mode === 'team') return Math.max(0, Math.floor(o.team[id] ?? 1));
+            // seniors follow the rule count (more only if they would be overloaded); everyone else is sized by hours
+            if (g === 'senior') return Math.max(Math.ceil(fte - 1e-9), ruleN[id] ?? 1);
+            return full(fte);
+        });
     });
+    // A Manager joins once there are more than `mgrAfter` seniors + juniors.
+    const srjHeads = delivRows.filter(r => r.group === 'senior' || r.group === 'junior').reduce((n, r) => n + r.heads, 0);
+    const managerOn = delivery > 0 && srjHeads > o.pmo.mgrAfter;
+    const pm = pmoHours(delivery, Dm, o.pmo, managerOn, sr.dlead && delivery > 0);
+    const one = (h: number) => () => (h > 0 ? 1 : 0);
+    const pmoRows = [mk('mgr', pm.sm, one(pm.sm))];
+    ([['manager', pm.manager], ['md', pm.md], ['arch', pm.arch], ['dlead', pm.dlead]] as [RoleKey, number][]).forEach(([id, h]) => { if (h > 0) pmoRows.push(mk(id, h, one(h))); });
+    pmoRows.sort((a, b) => ROLE_DEFS.findIndex(d => d.id === a.id) - ROLE_DEFS.findIndex(d => d.id === b.id));
+    const all = [...pmoRows, ...delivRows];
+
     const totalHeadsByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHeads[m], 0));
     const totalHoursByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHours[m], 0));
-    const mgrRow = all.find(r => r.id === 'mgr')!;
     const byId = Object.fromEntries(all.map(r => [r.id, r])) as Partial<Record<RoleKey, (typeof all)[number]>>;
+    const mgrRow = byId.mgr!;
     return {
-        Dm, D, phases: placed, all, byId, nM, totalHeadsByMonth, totalHoursByMonth, hpm, pmo: pm,
+        Dm, D, phases: placed, all, byId, nM, totalHeadsByMonth, totalHoursByMonth, hpm, pmo: pm, rules: sr, managerOn,
         mgr: { fte: mgrRow.fte, heads: mgrRow.heads, hours: mgrRow.hours },
-        levels: all.filter(r => LEVELS.some(l => l.id === r.id)).map(r => ({ id: r.id as Level, label: r.label, share: r.share, fte: r.fte, heads: r.heads, util: r.util, hours: { ...r.hoursByRole, total: r.hours } })),
         heads: all.reduce((n, r) => n + r.heads, 0),
         fteTotal: all.reduce((n, r) => n + r.fte, 0),
         peakHeads: Math.max(0, ...totalHeadsByMonth),
@@ -290,8 +356,10 @@ const EffortEstimate: React.FC = () => {
     const [durUnit, setDurUnit] = useState<'weeks' | 'months'>('months');
     const [hoursPerMonth, setHoursPerMonth] = useState(180);
     const [pyramid, setPyramid] = useState<Record<Level, number>>({ lead: 10, senior: 30, junior: 60 });
-    const [windows, setWindows] = useState<Record<RoleKey, Win>>(DEFAULT_WINDOWS);
-    const [team, setTeam] = useState<Record<RoleKey, number>>({ mgr: 1, md: 1, arch: 1, lead: 1, senior: 2, junior: 4, iqa: 2 });
+    const [windows, setWindows] = useState<Record<Group, Win>>(DEFAULT_WINDOWS);
+    const [team, setTeam] = useState<Record<RoleKey, number>>(() => Object.fromEntries(ROLE_DEFS.map(d => [d.id, 1])) as Record<RoleKey, number>);
+    const [teamInit, setTeamInit] = useState(false);
+    const [staffCfg, setStaffCfg] = useState<StaffCfg>(DEFAULT_STAFF);
     // pricing
     const [rate, setRate] = useState(80);
     const [contingency, setContingency] = useState(0);
@@ -302,9 +370,9 @@ const EffortEstimate: React.FC = () => {
 
     const calc = useMemo(() => computeEstimate(acts, formHours, iqaPct), [acts, formHours, iqaPct]);
     const durMonths = durUnit === 'months' ? durValue : durValue / WEEKS_PER_MONTH;
-    const planOpts: PlanOpts = { mode, durMonths, team, hoursPerMonth, pyramid, windows, pmo: pmoCfg };
-    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg]);
-    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg]);
+    const planOpts: PlanOpts = { mode, durMonths, team, hoursPerMonth, pyramid, windows, pmo: pmoCfg, staff: staffCfg };
+    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
+    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
     const plan = view === 'accel' ? planAccel : planManual;
     // Totals including PMO (which comes from the timeline).
     const withPmo = (d: Totals, p: typeof planAccel): Totals => ({ ...d, pmo: p.pmo.total, total: d.ba + d.build + d.qa + p.pmo.total });
@@ -321,7 +389,7 @@ const EffortEstimate: React.FC = () => {
     const setTier = (id: Tier['id'], hours: number) => setTiers(prev => prev.map(t => (t.id === id ? { ...t, hours } : t)));
     const switchToCustomMix = () => { setCustomCounts({ ...defaultCounts(templateCount, tiers) }); setMixMode('custom'); };
     const addCustom = () => setActs(prev => [...prev, { id: `custom-${Date.now().toString(36)}`, name: 'Custom activity', group: 'project', phase: 'test', enabled: true, pct: 5, saving: 0, split: sp(34, 33, 33), hint: 'Your own activity — % of the form-level hours.', custom: true }]);
-    const resetAll = () => { setActs(DEFAULT_ACTIVITIES); setTiers(DEFAULT_TIERS); setIqaPct(40); setPmoCfg(DEFAULT_PMO); };
+    const resetAll = () => { setActs(DEFAULT_ACTIVITIES); setTiers(DEFAULT_TIERS); setIqaPct(40); setPmoCfg(DEFAULT_PMO); setStaffCfg(DEFAULT_STAFF); };
 
     // The header count drives everything. In a custom mix it rescales the mix proportionally.
     const changeForms = (n: number) => {
@@ -342,10 +410,14 @@ const EffortEstimate: React.FC = () => {
 
     const useRecommendedTeam = () => {
         const rec = buildPlan(calc.rows, view, view === 'accel' ? calc.accel : calc.manual, { ...planOpts, mode: 'duration' });
-        const h = (id: RoleKey) => Math.max(1, rec.byId[id]?.heads ?? 1);
-        setTeam({ mgr: 1, md: 1, arch: 1, lead: h('lead'), senior: h('senior'), junior: h('junior'), iqa: h('iqa') });
+        setTeam(Object.fromEntries(ROLE_DEFS.map(d => [d.id, Math.max(1, rec.byId[d.id]?.heads ?? 1)])) as Record<RoleKey, number>);
+        setTeamInit(true);
         setMode('team');
     };
+    const setStaff = (k: keyof StaffCfg, v: number) => setStaffCfg(c => ({ ...c, [k]: v }));
+    // What the rules give at different sizes (same hours-per-form as the current scope)
+    const perForm = totalForms > 0 ? (shown.ba + shown.build + shown.qa) / totalForms : 0;
+    const preview = [100, 250, 500, 1000, 2000].map(n => ({ forms: n, hours: n * perForm, r: staffRules(n * perForm, staffCfg) }));
 
     const csv = () => {
         const q = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
@@ -378,7 +450,7 @@ const EffortEstimate: React.FC = () => {
         manual: Object.fromEntries(Object.entries(tot.manual).map(([k, v]) => [k, Math.round(v)])),
         accelerated: Object.fromEntries(Object.entries(tot.accel).map(([k, v]) => [k, Math.round(v)])),
         pricing: { currency: 'USD', blendedRate: rate, contingencyPct: contingency, manual: Math.round(price(tot.manual.total)), accelerated: Math.round(price(tot.accel.total)) },
-        plan: { scenario: view, months: Math.round(plan.Dm * 10) / 10, hoursPerPersonPerMonth: hoursPerMonth, monthlyPeople: plan.totalHeadsByMonth, heads: { manager: plan.mgr.heads, independentQa: plan.byId.iqa?.heads ?? 0, ...Object.fromEntries(plan.levels.map(l => [l.id, l.heads])) }, phases: plan.phases.map(p => ({ phase: p.label, startWeek: Math.round(p.start * 10) / 10, endWeek: Math.round(p.end * 10) / 10, hours: Math.round(p.hours) })) },
+        plan: { scenario: view, months: Math.round(plan.Dm * 10) / 10, hoursPerPersonPerMonth: hoursPerMonth, monthlyPeople: plan.totalHeadsByMonth, heads: Object.fromEntries(plan.all.map(r => [r.label, r.heads])), phases: plan.phases.map(p => ({ phase: p.label, startWeek: Math.round(p.start * 10) / 10, endWeek: Math.round(p.end * 10) / 10, hours: Math.round(p.hours) })) },
     });
 
     // ── Render ──
@@ -476,6 +548,13 @@ const EffortEstimate: React.FC = () => {
                                 <span className="text-slate-400">→ now {f1(plan.pmo.smPerWeek)} h / week</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">Managing Director: <Num value={pmoCfg.mdPerMonth} onChange={v => setPmo('mdPerMonth', v)} suffix="h / month" width="w-14" ariaLabel="Managing Director hours per month" /></div>
+                            <div className="flex flex-wrap items-center gap-2">Manager, when there are more than
+                                <Num value={pmoCfg.mgrAfter} onChange={v => setPmo('mgrAfter', Math.floor(v))} suffix="seniors + juniors:" width="w-14" ariaLabel="Seniors plus juniors above which a Manager is added" />
+                                <Num value={pmoCfg.mgrMin} onChange={v => setPmo('mgrMin', v)} suffix="–" width="w-14" ariaLabel="Manager minimum hours per week" />
+                                <Num value={pmoCfg.mgrMax} onChange={v => setPmo('mgrMax', v)} suffix="h / week (same size scale as the Senior Manager)" width="w-14" ariaLabel="Manager maximum hours per week" />
+                                <span className="text-slate-400">→ {plan.managerOn ? `now ${f1(plan.pmo.managerPerWeek)} h / week` : `not needed (${plan.all.filter(r => r.group === 'senior' || r.group === 'junior').reduce((n, r) => n + r.heads, 0)} seniors + juniors)`}</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">Delivery Lead, on the largest projects: <Num value={pmoCfg.dleadPerWeek} onChange={v => setPmo('dleadPerWeek', v)} suffix="h / week" width="w-14" ariaLabel="Delivery Lead hours per week" /><span className="text-slate-400">→ {plan.rules.dlead ? 'in the team' : `added above ${fmt(staffCfg.baLeadAt)} delivery hours`}</span></div>
                             <div className="flex flex-wrap items-center gap-2">Architect, only above
                                 <Num value={pmoCfg.archAbove} onChange={v => setPmo('archAbove', v)} suffix="delivery hours:" width="w-20" ariaLabel="Delivery hours above which an architect is added" />
                                 <Num value={pmoCfg.archMin} onChange={v => setPmo('archMin', v)} suffix="–" width="w-14" ariaLabel="Architect minimum hours per week" />
@@ -607,7 +686,7 @@ const EffortEstimate: React.FC = () => {
                                         <td className="py-1.5 px-2">{fmt(shown.ba)}</td><td className="py-1.5 px-2">{fmt(shown.build)}</td><td className="py-1.5 px-2">{fmt(shown.qa)}</td>
                                     </tr>
                                     <tr className="border-b border-slate-100 dark:border-slate-700/60 text-right tabular-nums text-slate-700 dark:text-slate-200">
-                                        <td className="py-1.5 pr-3 text-left">PMO — Senior Manager {fmt(plan.pmo.sm)} h + MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? ` + Architect ${fmt(plan.pmo.arch)} h` : ''} <span className="text-[10px] text-slate-400">over {f1(plan.Dm)} months</span></td>
+                                        <td className="py-1.5 pr-3 text-left">PMO — Senior Manager {fmt(plan.pmo.sm)} h{plan.pmo.manager > 0 ? ` + Manager ${fmt(plan.pmo.manager)} h` : ''} + MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? ` + Architect ${fmt(plan.pmo.arch)} h` : ''}{plan.pmo.dlead > 0 ? ` + Delivery Lead ${fmt(plan.pmo.dlead)} h` : ''} <span className="text-[10px] text-slate-400">over {f1(plan.Dm)} months</span></td>
                                         <td className="py-1.5 px-2">{fmt(tot.manual.pmo)}</td><td className="py-1.5 px-2">{fmt(tot.accel.pmo)}</td><td className="py-1.5 px-2" colSpan={3}>—</td>
                                     </tr>
                                     <tr className="text-right tabular-nums font-bold text-slate-900 dark:text-white">
@@ -629,7 +708,7 @@ const EffortEstimate: React.FC = () => {
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden text-xs font-semibold" role="group" aria-label="Planning mode">
                                 <button onClick={() => setMode('duration')} className={`px-3 py-1.5 ${mode === 'duration' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the duration → people needed</button>
-                                <button onClick={() => setMode('team')} className={`px-3 py-1.5 ${mode === 'team' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the team → duration</button>
+                                <button onClick={() => (teamInit ? setMode('team') : useRecommendedTeam())} className={`px-3 py-1.5 ${mode === 'team' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the team → duration</button>
                             </div>
                             <p className="text-xs text-slate-400">Scenario: <b>{view === 'accel' ? 'with accelerators' : 'manual'}</b> ({fmt(shown.total)} h) — change it in the header.</p>
                         </div>
@@ -647,7 +726,7 @@ const EffortEstimate: React.FC = () => {
                                 <div>
                                     <p className="font-semibold mb-1 flex items-center gap-2">Team size <button onClick={useRecommendedTeam} className="text-indigo-500 hover:underline font-normal">start from the recommendation for {f1(durMonths)} months</button></p>
                                     <span className="inline-flex flex-wrap items-center gap-3">
-                                        {ROLE_ROWS.filter(r => !PMO_IDS.includes(r.id) && plan.byId[r.id]).map(r => <span key={r.id} className="inline-flex items-center gap-1">{r.label}<Num value={team[r.id]} onChange={v => setTeam(t => ({ ...t, [r.id]: Math.floor(v) }))} width="w-14" ariaLabel={`${r.label} headcount`} /></span>)}
+                                        {plan.all.filter(r => r.group !== 'pmo').map(r => <span key={r.id} className="inline-flex items-center gap-1">{r.label}<Num value={team[r.id]} onChange={v => setTeam(t => ({ ...t, [r.id]: Math.floor(v) }))} width="w-14" ariaLabel={`${r.label} headcount`} /></span>)}
                                     </span>
                                 </div>
                             )}
@@ -656,7 +735,7 @@ const EffortEstimate: React.FC = () => {
                                 <Num value={hoursPerMonth} onChange={setHoursPerMonth} suffix="h" width="w-20" ariaLabel="Hours per person per month" />
                             </div>
                             <div>
-                                <p className="font-semibold mb-1">Delivery mix (Lead / Senior / Junior)</p>
+                                <p className="font-semibold mb-1">Hours mix by level (Lead / Senior / Junior)</p>
                                 <span className="inline-flex items-center gap-2">
                                     {LEVELS.map(l => <Num key={l.id} value={pyramid[l.id]} onChange={v => setPyramid(p => ({ ...p, [l.id]: v }))} suffix="%" width="w-14" prefix={l.label} ariaLabel={`${l.label} percent`} />)}
                                 </span>
@@ -665,7 +744,7 @@ const EffortEstimate: React.FC = () => {
                         <div className="text-xs text-slate-500 dark:text-slate-400">
                             <p className="font-semibold mb-1">When each role is on the project <span className="font-normal text-slate-400">(% of the duration: joins at – leaves at)</span></p>
                             <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-                                {ROLE_ROWS.filter(r => !PMO_IDS.includes(r.id) && plan.byId[r.id]).map(r => (
+                                {WIN_GROUPS.map(r => (
                                     <span key={r.id} className="inline-flex items-center gap-1">
                                         <span className={`inline-block w-2.5 h-2.5 rounded-sm ${r.color}`} />{r.label}
                                         <Num value={windows[r.id].start} onChange={v => setWindows(w => ({ ...w, [r.id]: { ...w[r.id], start: Math.min(v, w[r.id].end - 1) } }))} width="w-14" ariaLabel={`${r.label} joins at percent`} suffix="–" />
@@ -676,6 +755,33 @@ const EffortEstimate: React.FC = () => {
                             </div>
                         </div>
                         {pyramid.lead + pyramid.senior + pyramid.junior !== 100 && <p className="text-xs text-amber-600 dark:text-amber-400">The mix adds up to {pyramid.lead + pyramid.senior + pyramid.junior}% — scaled to 100%.</p>}
+                        <details className="text-xs text-slate-500 dark:text-slate-400">
+                            <summary className="cursor-pointer font-semibold">Staffing rules — how the team shape grows with size</summary>
+                            <div className="mt-2 space-y-3">
+                                <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                                    <span className="inline-flex items-center gap-1">Base size <Num value={staffCfg.baseHours} onChange={v => setStaff('baseHours', v)} suffix="h (≈ 100 forms)" width="w-20" ariaLabel="Base size in delivery hours" /></span>
+                                    <span className="inline-flex items-center gap-1">+1 Senior Dev / QA per doubling × <Num value={staffCfg.stepDevQa} onChange={v => setStaff('stepDevQa', v)} suffix="(log2 step)" width="w-14" ariaLabel="Senior Dev and QA step" /></span>
+                                    <span className="inline-flex items-center gap-1">+1 Senior BA per <Num value={staffCfg.stepBa} onChange={v => setStaff('stepBa', v)} suffix="doublings" width="w-14" ariaLabel="Senior BA step" /></span>
+                                    <span className="inline-flex items-center gap-1">Separate Dev / QA leads from <Num value={staffCfg.leadSplitAt} onChange={v => setStaff('leadSplitAt', v)} suffix="h" width="w-20" ariaLabel="Delivery hours where Dev and QA leads split" /></span>
+                                    <span className="inline-flex items-center gap-1">BA Lead + Delivery Lead from <Num value={staffCfg.baLeadAt} onChange={v => setStaff('baLeadAt', v)} suffix="h" width="w-20" ariaLabel="Delivery hours where BA Lead and Delivery Lead are added" /></span>
+                                    <span className="inline-flex items-center gap-1">Junior role only if ≥ <Num value={staffCfg.minJunior} onChange={v => setStaff('minJunior', v)} suffix="h of work" width="w-16" ariaLabel="Minimum junior hours" /></span>
+                                    <button onClick={() => setStaffCfg(DEFAULT_STAFF)} className="text-indigo-500 hover:underline">Reset</button>
+                                </div>
+                                <table className="text-xs tabular-nums">
+                                    <thead><tr className="text-left text-slate-400"><th className="pr-4 py-1 font-semibold">Forms</th><th className="pr-4 font-semibold">Delivery h</th><th className="pr-4 font-semibold">Leads</th><th className="pr-4 font-semibold">Senior Dev</th><th className="pr-4 font-semibold">Senior QA</th><th className="pr-4 font-semibold">Senior BA</th><th className="font-semibold">Delivery Lead</th></tr></thead>
+                                    <tbody className="text-slate-700 dark:text-slate-200">
+                                        {preview.map(p => (
+                                            <tr key={p.forms} className="border-t border-slate-100 dark:border-slate-700/60">
+                                                <td className="pr-4 py-1">{p.forms}</td><td className="pr-4">{fmt(p.hours)}</td>
+                                                <td className="pr-4">{p.r.leadMode === 'combined' ? 'Dev + QA' : p.r.leadMode === 'split' ? 'Dev, QA' : 'Dev, QA, BA'}</td>
+                                                <td className="pr-4">{p.r.nDev}</td><td className="pr-4">{p.r.nQa}</td><td className="pr-4">{p.r.nBa}</td><td>{p.r.dlead ? 'yes' : '—'}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                                <p className="text-slate-400">Juniors fill the remaining hours (Dev first; QA and BA juniors appear once they have enough work), and a Manager is added when seniors + juniors exceed {pmoCfg.mgrAfter}. Sizes use this scope's hours per form, so accelerators and ticked activities shift the thresholds.</p>
+                            </div>
+                        </details>
                         {warnings.map(w => <p key={w} className="text-xs text-amber-600 dark:text-amber-400">⚠ {w}</p>)}
                     </div>
 
@@ -693,9 +799,9 @@ const EffortEstimate: React.FC = () => {
                                 <tbody className="tabular-nums text-right text-slate-700 dark:text-slate-200">
                                     {plan.all.map(r => (
                                         <tr key={r.id} className="border-b border-slate-100 dark:border-slate-700/60">
-                                            <td className="py-1.5 pr-3 text-left"><span className={`inline-block w-2.5 h-2.5 rounded-sm mr-2 ${r.color}`} />{r.label}{LEVELS.some(l => l.id === r.id) && <span className="text-[10px] text-slate-400"> {Math.round(r.share * 100)}%</span>}</td>
+                                            <td className="py-1.5 pr-3 text-left"><span className={`inline-block w-2.5 h-2.5 rounded-sm mr-2 ${r.color}`} />{r.label}{r.heads > 1 && <span className="text-[10px] text-slate-400"> ×{r.heads}</span>}</td>
                                             <td className="py-1.5 px-2 font-semibold">{r.heads}</td><td className="py-1.5 px-2">{monthLabel(r)}</td><td className="py-1.5 px-2">{r.heads ? `${Math.round(r.util * 100)}%` : '—'}</td>
-                                            {PMO_IDS.includes(r.id)
+                                            {r.group === 'pmo'
                                                 ? <><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td></>
                                                 : <><td className="py-1.5 px-2">{fmt(r.hoursByRole.ba)}</td><td className="py-1.5 px-2">{fmt(r.hoursByRole.build)}</td><td className="py-1.5 px-2">{fmt(r.hoursByRole.qa)}</td></>}
                                             <td className="py-1.5 px-2">{fmt(r.hours)}</td>
@@ -705,7 +811,7 @@ const EffortEstimate: React.FC = () => {
                                 </tbody>
                             </table>
                         </div>
-                        <p className="text-xs text-slate-400">People = role hours ÷ (months on the project × {hoursPerMonth} h), rounded up. Avg. load is how full those people are while on the project. In “team” mode the duration is set by the most constrained role. The Senior Manager, MD and Architect are one part-time person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab); Independent QA is sized on its own.</p>
+                        <p className="text-xs text-slate-400">People = role hours ÷ (months on the project × {hoursPerMonth} h), rounded up. Avg. load is how full those people are while on the project. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; Independent QA is sized on its own.</p>
                     </div>
 
                     <div className={`${card} space-y-3`}>
@@ -751,7 +857,7 @@ const EffortEstimate: React.FC = () => {
                                         </div>
                                     ))}
                                 </div>
-                                <p className="text-xs text-slate-400">Hours are spread evenly across the months a role is on the project (partial first/last months carry proportionally fewer hours). PMO (Senior Manager, MD, Architect) runs throughout; Lead joins early and stays; Senior joins later and stays; Junior joins later still and rolls off early; Independent QA joins once build is well under way — change the join/leave points above.</p>
+                                <p className="text-xs text-slate-400">Hours are spread evenly across the months a role is on the project (partial first/last months carry proportionally fewer hours). PMO (Senior Manager, Manager, MD, Architect, Delivery Lead) runs throughout; Leads join early and stay; Seniors join later and stay; Juniors join later still and roll off early; Independent QA joins once build is well under way — change the join/leave points above.</p>
                             </>
                         ) : <p className="text-sm text-slate-400">Nothing to plan — tick some activities and set a duration or team.</p>}
                     </div>
@@ -845,7 +951,7 @@ const EffortEstimate: React.FC = () => {
                         <div>
                             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Team &amp; timeline ({view === 'accel' ? 'with accelerators' : 'manual'})</p>
                             <ul className="text-sm text-slate-600 dark:text-slate-300 space-y-0.5">
-                                <li>{plan.heads} people: Sr Manager 1, MD 1{plan.byId.arch ? ', Architect 1' : ''}, Lead {plan.levels[0].heads}, Senior {plan.levels[1].heads}, Junior {plan.levels[2].heads}, Independent QA {plan.byId.iqa?.heads ?? 0}</li>
+                                <li>{plan.heads} people: {plan.all.filter(r => r.heads > 0).map(r => `${r.label} ${r.heads}`).join(', ')}</li>
                                 <li>≈ {f1(plan.Dm)} months ({f1(plan.D)} weeks)</li>
                                 <li className="text-xs text-slate-400">Manual: {planManual.heads} people / {f1(planManual.Dm)} months · With accelerators: {planAccel.heads} people / {f1(planAccel.Dm)} months (same planning settings)</li>
                             </ul>

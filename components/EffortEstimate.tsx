@@ -395,7 +395,7 @@ const EffortEstimate: React.FC = () => {
     return (
         <div className="max-w-6xl mx-auto space-y-4">
             {/* Sticky header: the number of forms drives everything */}
-            <div className={`${card} sticky top-0 z-20 !py-3`}>
+            <div className={`${card} sticky top-0 z-30 !py-3 shadow-md`}>
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                     <div>
                         <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-400">Number of forms</label>

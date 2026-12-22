@@ -602,7 +602,7 @@ const App: React.FC = () => {
         )}
 
         {/* Tool Content */}
-        <main className="flex-1 overflow-y-auto p-6 md:p-8">
+        <main className="flex-1 overflow-y-clip p-6 md:p-8">
           {/* LLM warning — shown for accelerator tools when no key is configured */}
           {user && !NO_LLM_TOOLS.includes(activeTool) && (
             <LLMWarning onGoToSettings={() => setActiveTool('settings')} />

@@ -12,7 +12,8 @@ import * as mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
 import FileUploader from './FileUploader';
 import SaveToProjectButton from './SaveToProjectButton';
-import { PII_CATEGORIES, PiiCategoryId, findPii, maskValue } from '../services/piiDetectionService';
+import { PII_CATEGORIES, PII_TAGS, PiiCategoryId, PositionedItem, findPii, assemblePageText, maskValue, redactText } from '../services/piiDetectionService';
+import { ocrCanvas, disposeOcr } from '../services/piiOcrService';
 import { AiTerm, detectPiiWithAI, currentProviderLabel } from '../services/piiAiService';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.624/build/pdf.worker.min.mjs';
@@ -20,43 +21,50 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dis
 const PREVIEW_SCALE = 1.3;
 const REDACT_SCALE = 2.5;
 const PAD = 1.5; // points of padding around each redaction box
+const OCR_SCALE = 2.5;       // render scale for OCR of pages with no/little selectable text
+const OCR_MIN_CHARS = 25;    // pages with fewer non-space characters than this are OCR'd
 
 interface Rect { x: number; y: number; w: number; h: number }  // PDF points, origin top-left
 interface Seg { start: number; end: number; x: number; y: number; w: number; h: number }
-interface PageModel { text: string; segs: Seg[]; width: number; height: number }
+interface PageModel { text: string; segs: Seg[]; width: number; height: number; ocr?: boolean }
+interface Verify { status: 'ok' | 'warn'; pagesChecked: number; ocr: boolean; textLayerChars: number; residual: { page: number; category: string; masked: string }[]; note?: string }
 interface Finding { id: string; page: number; category: PiiCategoryId; text: string; rects: Rect[]; include: boolean; source: 'rule' | 'ai' }
 
 const CAT_LABEL = Object.fromEntries(PII_CATEGORIES.map(c => [c.id, c.label])) as Record<PiiCategoryId, string>;
 
-async function buildPdfModels(pdf: pdfjsLib.PDFDocumentProxy): Promise<PageModel[]> {
+async function buildPdfModels(pdf: pdfjsLib.PDFDocumentProxy, onProgress?: (msg: string) => void): Promise<{ models: PageModel[]; ocrError?: string }> {
     const models: PageModel[] = [];
+    let ocrError: string | undefined;
     for (let p = 1; p <= pdf.numPages; p++) {
         const page = await pdf.getPage(p);
         const vp = page.getViewport({ scale: 1 });
         const content = await page.getTextContent();
-        let text = '';
-        const segs: Seg[] = [];
-        let prev: Seg | null = null;
+        const positioned: PositionedItem[] = [];
         for (const it of content.items as any[]) {
             if (!('str' in it) || !it.str || !it.str.trim()) continue;
             const tr = pdfjsLib.Util.transform(vp.transform, it.transform);
-            const h = Math.hypot(tr[2], tr[3]) || 10;
-            const seg: Seg = { start: 0, end: 0, x: tr[4], y: tr[5], w: it.width || 0, h };
-            let sep = '';
-            if (prev) {
-                const sameLine = Math.abs(seg.y - prev.y) < Math.max(2, h * 0.5);
-                sep = !sameLine ? '\n' : (seg.x - (prev.x + prev.w) > h * 0.2 ? ' ' : '');
-            }
-            text += sep;
-            seg.start = text.length;
-            text += it.str;
-            seg.end = text.length;
-            segs.push(seg);
-            prev = seg;
+            positioned.push({ str: it.str, x: tr[4], y: tr[5], w: it.width || 0, h: Math.hypot(tr[2], tr[3]) || 10 });
         }
-        models.push({ text, segs, width: vp.width, height: vp.height });
+        let { text, segs } = assemblePageText(positioned);
+        let usedOcr = false;
+        // Scanned / image-only page: read it with OCR (word boxes feed the same reading-order assembly).
+        if (!ocrError && text.replace(/\s/g, '').length < OCR_MIN_CHARS) {
+            try {
+                onProgress?.(`Running OCR on page ${p} of ${pdf.numPages} (first run downloads the OCR engine)…`);
+                const ovp = page.getViewport({ scale: OCR_SCALE });
+                const canvas = document.createElement('canvas');
+                canvas.width = ovp.width; canvas.height = ovp.height;
+                await page.render({ canvasContext: canvas.getContext('2d')!, viewport: ovp } as any).promise;
+                const { items } = await ocrCanvas(canvas, OCR_SCALE);
+                canvas.width = canvas.height = 0;
+                if (items.length) { ({ text, segs } = assemblePageText(items)); usedOcr = true; }
+            } catch (e: any) {
+                ocrError = e?.message ?? 'OCR failed';
+            }
+        }
+        models.push({ text, segs, width: vp.width, height: vp.height, ocr: usedOcr });
     }
-    return models;
+    return { models, ocrError };
 }
 
 function rectsFor(model: PageModel, start: number, end: number): Rect[] {
@@ -70,6 +78,8 @@ function rectsFor(model: PageModel, start: number, end: number): Rect[] {
     }
     return out;
 }
+
+const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 function download(blob: Blob, name: string) {
     const url = URL.createObjectURL(blob);
@@ -89,6 +99,11 @@ const PiiRedactor: React.FC = () => {
     const [error, setError] = useState('');
     const [pageNum, setPageNum] = useState(1);
     const [busy, setBusy] = useState<string | null>(null);
+    const [loadMsg, setLoadMsg] = useState('Reading document…');
+    const [tagLabels, setTagLabels] = useState(true);               // print [SSN]-style tags on redaction boxes / in text
+    const [verifyOutput, setVerifyOutput] = useState(true);         // re-scan the redacted output (OCR) before reporting success
+    const [verify, setVerify] = useState<Verify | null>(null);
+    const [warn, setWarn] = useState('');
     const [aiEnabled, setAiEnabled] = useState(false);               // off by default: no AI call unless the user opts in
     const aiScanId = useRef(0);                                      // lets us ignore results of a superseded/cancelled scan
     const [aiTerms, setAiTerms] = useState<AiTerm[]>([]);
@@ -99,6 +114,7 @@ const PiiRedactor: React.FC = () => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
     useEffect(() => { aiEnabledRef.current = aiEnabled; }, [aiEnabled]);
+    useEffect(() => () => { void disposeOcr(); }, []);
 
     const customTerms = useMemo(() => customInput.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean), [customInput]);
 
@@ -107,7 +123,7 @@ const PiiRedactor: React.FC = () => {
         if (!models) return [];
         const out: Finding[] = [];
         models.forEach((m, i) => {
-            for (const hit of findPii(m.text, enabled, customTerms, aiTerms)) {
+            for (const hit of findPii(m.text, enabled, customTerms, aiTerms, m.segs)) {
                 const id = `${i}:${hit.start}`;
                 out.push({
                     id, page: i + 1, category: hit.category, text: hit.text,
@@ -130,7 +146,7 @@ const PiiRedactor: React.FC = () => {
     // ── Load file ────────────────────────────────────────────────────────────
     const handleFile = useCallback(async (f: File | null) => {
         if (!f) return;
-        setFile(f); setModels(null); setError(''); setExcluded(new Set()); setPageNum(1); setLoading(true);
+        setFile(f); setModels(null); setError(''); setWarn(''); setVerify(null); setExcluded(new Set()); setPageNum(1); setLoading(true); setLoadMsg('Reading document…');
         aiScanId.current++; setAiTerms([]); setAiStatus({ state: 'idle' });
         pdfRef.current?.destroy(); pdfRef.current = null;
         try {
@@ -138,8 +154,11 @@ const PiiRedactor: React.FC = () => {
                 setIsPdf(true);
                 const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
                 pdfRef.current = pdf;
-                const m = await buildPdfModels(pdf);
-                if (m.every(p => p.text.trim() === '')) setError('No selectable text found. Scanned/image-only PDFs need OCR first — this tool cannot detect PII in images.');
+                const { models: m, ocrError } = await buildPdfModels(pdf, setLoadMsg);
+                const ocrPages = m.filter(p => p.ocr).length;
+                if (ocrError) setWarn(`Some pages have no selectable text and OCR could not run (${ocrError}). PII on those pages was not checked — OCR needs a one-time download of the engine, so check your connection.`);
+                else if (ocrPages) setWarn(`${ocrPages} page${ocrPages !== 1 ? 's' : ''} had no selectable text and ${ocrPages !== 1 ? 'were' : 'was'} read with OCR — OCR can misread characters, so review those pages in the preview.`);
+                else if (m.every(p => p.text.trim() === '')) setError('No text could be read from this PDF.');
                 setModels(m);
                 if (aiEnabledRef.current) void runAiScan(m.map(p => p.text));
             } else {
@@ -230,7 +249,9 @@ const PiiRedactor: React.FC = () => {
     const redactPdf = async () => {
         const pdf = pdfRef.current;
         if (!pdf || !models) return;
-        setBusy('Redacting page 1…');
+        setBusy('Redacting page 1…'); setVerify(null);
+        const ocrTexts: { page: number; text: string }[] = [];
+        let verifyErr = '';
         try {
             const out = await PDFDocument.create();
             out.setTitle('Redacted document'); out.setProducer('Document Intelligence Hub'); out.setCreator('');
@@ -249,6 +270,29 @@ const PiiRedactor: React.FC = () => {
                     for (const r of f.rects) {
                         ctx.fillRect((r.x - PAD) * REDACT_SCALE, (r.y - PAD) * REDACT_SCALE, (r.w + 2 * PAD) * REDACT_SCALE, (r.h + 2 * PAD) * REDACT_SCALE);
                     }
+                    if (tagLabels && f.rects.length) {
+                        // Category tag in white on the widest box of the finding, shrunk to fit; skipped if it would be unreadable.
+                        const r = f.rects.reduce((a, b) => (b.w > a.w ? b : a));
+                        const bx = (r.x - PAD) * REDACT_SCALE, by = (r.y - PAD) * REDACT_SCALE, bw = (r.w + 2 * PAD) * REDACT_SCALE, bh = (r.h + 2 * PAD) * REDACT_SCALE;
+                        const label = `[${PII_TAGS[f.category]}]`;
+                        let fs = Math.min(bh * 0.62, 48);
+                        ctx.font = `bold ${fs}px Arial, sans-serif`;
+                        const tw = ctx.measureText(label).width;
+                        if (tw > bw * 0.94) fs *= (bw * 0.94) / tw;
+                        if (fs >= 9) {
+                            ctx.font = `bold ${fs}px Arial, sans-serif`;
+                            ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                            ctx.fillText(label, bx + bw / 2, by + bh / 2);
+                            ctx.fillStyle = '#000'; ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+                        }
+                    }
+                }
+                if (verifyOutput && !verifyErr && included.some(f => f.page === p)) {
+                    try {
+                        setBusy(`Verifying page ${p} of ${pdf.numPages}…`);
+                        const { text } = await ocrCanvas(canvas, REDACT_SCALE);
+                        ocrTexts.push({ page: p, text });
+                    } catch (e: any) { verifyErr = e?.message ?? 'OCR unavailable'; }
                 }
                 const jpg = await new Promise<Blob>((res, rej) => canvas.toBlob(b => b ? res(b) : rej(new Error('Canvas export failed')), 'image/jpeg', 0.9));
                 const img = await out.embedJpg(new Uint8Array(await jpg.arrayBuffer()));
@@ -257,6 +301,38 @@ const PiiRedactor: React.FC = () => {
                 canvas.width = canvas.height = 0;
             }
             const bytes = await out.save();
+            // Verification: (1) the output's text layer must be empty of included values, (2) OCR of each redacted page
+            // is re-scanned with the same rules and for the exact values that were meant to be removed.
+            setBusy('Verifying output…');
+            let textLayerChars = 0;
+            const layerTexts: { page: number; text: string }[] = [];
+            try {
+                const chk = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+                for (let p = 1; p <= chk.numPages; p++) {
+                    const c = await (await chk.getPage(p)).getTextContent();
+                    const t = (c.items as any[]).map(i => i.str ?? '').join(' ');
+                    textLayerChars += t.replace(/\s/g, '').length;
+                    layerTexts.push({ page: p, text: t });
+                }
+                chk.destroy();
+            } catch { /* checked below via note */ }
+            const keptNorm = new Set(findings.filter(f => !f.include).map(f => norm(f.text)));
+            const wanted = included.map(f => ({ f, n: norm(f.text) })).filter(x => x.n.length >= 4);
+            const residual: Verify['residual'] = [];
+            const seen = new Set<string>();
+            for (const { page, text } of [...ocrTexts, ...layerTexts]) {
+                const nt = norm(text);
+                for (const { f, n } of wanted) if (f.page === page && nt.includes(n)) { const k = `${page}:${f.id}`; if (!seen.has(k)) { seen.add(k); residual.push({ page, category: CAT_LABEL[f.category], masked: maskValue(f.text) }); } }
+                for (const h of findPii(text, enabled, customTerms, aiTerms)) {
+                    if (keptNorm.has(norm(h.text))) continue;
+                    const k = `${page}:${norm(h.text)}`;
+                    if (!seen.has(k)) { seen.add(k); residual.push({ page, category: CAT_LABEL[h.category], masked: maskValue(h.text) }); }
+                }
+            }
+            setVerify({
+                status: residual.length ? 'warn' : 'ok', pagesChecked: ocrTexts.length, ocr: ocrTexts.length > 0, textLayerChars, residual,
+                note: verifyOutput && verifyErr ? `The OCR image check could not run (${verifyErr}); only the text layer was checked.` : (!verifyOutput ? 'OCR image check was switched off; only the text layer was checked.' : undefined),
+            });
             download(new Blob([bytes], { type: 'application/pdf' }), `${baseName}-redacted.pdf`);
         } catch (e: any) {
             setError(e?.message ?? 'Redaction failed.');
@@ -267,12 +343,17 @@ const PiiRedactor: React.FC = () => {
 
     const downloadRedactedText = () => {
         if (!models) return;
-        let text = models[0].text;
         const hits = findings.filter(f => f.include).map(f => {
             const start = Number(f.id.split(':')[1]);
-            return { start, end: start + f.text.length };
-        }).sort((a, b) => b.start - a.start);
-        for (const h of hits) text = text.slice(0, h.start) + '[REDACTED]' + text.slice(h.end);
+            return { start, end: start + f.text.length, category: f.category };
+        });
+        const text = redactText(models[0].text, hits, tagLabels);
+        // Re-scan the result: anything the rules still find (other than values the user chose to keep) is reported.
+        const kept = new Set(findings.filter(f => !f.include).map(f => norm(f.text)));
+        const residual = findPii(text, enabled, customTerms, aiTerms)
+            .filter(h => !kept.has(norm(h.text)))
+            .map(h => ({ page: 1, category: CAT_LABEL[h.category], masked: maskValue(h.text) }));
+        setVerify({ status: residual.length ? 'warn' : 'ok', pagesChecked: 1, ocr: false, textLayerChars: text.length, residual });
         download(new Blob([text], { type: 'text/plain;charset=utf-8' }), `${baseName}-redacted.txt`);
     };
 
@@ -302,7 +383,7 @@ const PiiRedactor: React.FC = () => {
                 ) : (
                     <div className="flex items-center gap-3 text-sm">
                         <span className="flex-1 truncate px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200">{file.name}</span>
-                        <button onClick={() => { setFile(null); setModels(null); setError(''); pdfRef.current?.destroy(); pdfRef.current = null; }} className="text-xs text-indigo-500 hover:underline">Change</button>
+                        <button onClick={() => { setFile(null); setModels(null); setError(''); setWarn(''); setVerify(null); pdfRef.current?.destroy(); pdfRef.current = null; }} className="text-xs text-indigo-500 hover:underline">Change</button>
                     </div>
                 )}
 
@@ -354,7 +435,8 @@ const PiiRedactor: React.FC = () => {
                 </div>
             </div>
 
-            {loading && <p className="text-sm text-slate-500">Reading document…</p>}
+            {loading && <p className="text-sm text-slate-500">{loadMsg}</p>}
+            {warn && !loading && <p className="text-sm text-amber-600 dark:text-amber-400">{warn}</p>}
             {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
             {models && !loading && (
@@ -390,6 +472,25 @@ const PiiRedactor: React.FC = () => {
                             )}
                         </div>
                     </div>
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                        <label className="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" checked={tagLabels} onChange={e => setTagLabels(e.target.checked)} />Label each redaction with its category, e.g. [SSN]</label>
+                        {isPdf && <label className="flex items-center gap-1.5 cursor-pointer" title="Runs OCR on the redacted pages to confirm the removed values are not readable. Needs the OCR engine (downloaded on first use)."><input type="checkbox" checked={verifyOutput} onChange={e => setVerifyOutput(e.target.checked)} />Verify output by re-scanning it (OCR)</label>}
+                    </div>
+                    {verify && (
+                        <div className={`rounded-lg border px-3 py-2 text-xs ${verify.status === 'ok'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-900/20 dark:text-emerald-300'
+                            : 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300'}`}>
+                            {verify.status === 'ok'
+                                ? <p className="font-semibold">Verified: re-scanning the redacted output found no remaining PII ({verify.ocr ? `OCR of ${verify.pagesChecked} page${verify.pagesChecked !== 1 ? 's' : ''}` : 'text check'}{isPdf ? `, ${verify.textLayerChars} characters of selectable text` : ''}).</p>
+                                : <>
+                                    <p className="font-semibold">Possible PII still present in the output — review before sharing:</p>
+                                    <ul className="list-disc pl-5 mt-1">{verify.residual.slice(0, 12).map((r, i) => <li key={i}>{r.category} {r.masked}{isPdf ? ` (page ${r.page})` : ''}</li>)}</ul>
+                                    {verify.residual.length > 12 && <p className="mt-1">…and {verify.residual.length - 12} more.</p>}
+                                </>}
+                            {verify.note && <p className="mt-1 opacity-80">{verify.note}</p>}
+                            <p className="mt-1 opacity-70">Automated checks catch what the rules and OCR can read; they are not a guarantee.</p>
+                        </div>
+                    )}
                     {isPdf
                         ? <p className="text-xs text-amber-600 dark:text-amber-400">The redacted PDF is rebuilt from page images so the covered text is permanently removed. It will not have selectable or searchable text.</p>
                         : <p className="text-xs text-amber-600 dark:text-amber-400">DOCX files are scanned and can be exported as redacted plain text. In-place DOCX redaction isn't supported; convert to PDF first for a redacted copy with the original layout.</p>}

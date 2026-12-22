@@ -36,3 +36,6 @@ Per-step downloads: test-cases CSV, per-bundle XML, sample XML, xpath CSV. Nothi
 
 ## Isolation notes
 Imports shared `llmService` but must not edit it; new step logic goes in `FLOW_RUNNERS`/Flow-local helpers (as done with `generateBundlesForFlow`). Changing signatures of the imported llmService functions breaks Flow silently.
+
+## PII redaction step
+`template-testing` and `rationalize-compare` start with an optional `redact-pii` step (user chooses include/skip). `redactDocumentText()` (Flow-local; uses `services/piiDetectionService.ts`, rule-based, default categories, no AI, no OCR) masks PII as `[SSN]`-style tags. Template flow: stores `sourceDocText`, which `extract-rules` uses instead of re-extracting. Rationalise flow: stores `redactedPdfTexts` (by file index), used by `group-documents` and therefore by `semantic-comparison`. `document-mapping` has no such step (it sends DOCX HTML / raw PDF base64). Summary counts live in `shared.piiSummary`.

@@ -4,6 +4,7 @@ Generates realistic synthetic XML from an XSD. With a test-cases CSV (from Test 
 
 ## Files
 - UI: `components/FieldExtractor.tsx` (exported as `SyntheticDataGenerator`)
+- Layout mirrors Test Cases: stacked cards (XSD upload, optional CSV upload), indigo generate button, spinner + caption, red error banner, then stat tiles + export bar (CSV/XML/Save to Project/Reset) and a Test Cases-style table (basic mode) or `BundleCard` list (bundle mode). Own table markup replaces `ResultsTable`.
 - Services: `llmService.generateSyntheticDataFromXsd`; `services/mockedXmlsService.ts` (`generateMockedXmlsFromTestCases`, Gemini+Claude only, no OpenAI)
 - Server: `server/routes/syntheticData.ts` → `/v1/synthetic-data` (single `xsd`; basic mode only)
 

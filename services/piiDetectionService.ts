@@ -106,9 +106,20 @@ const FINDERS: Record<RuleCategoryId, (t: string) => Range[]> = {
         .map(m => ({ start: m.index, end: m.index + m[0].length })),
     dob: t => all(/(?:date of birth|d\.?o\.?b\.?|birth ?date|born(?: on)?)\s*[:\-]?\s*(\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9},? \d{4})/i, t)
         .map(m => groupRange(m)).filter((r): r is Range => !!r),
-    account: t => all(/(?:account|acct|policy|claim|member|customer|reference|ref|contract|certificate)\s*(?:no\.?|number|num\.?|#|id)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{5,19})/i, t)
-        .filter(m => /\d/.test(m[1]))
-        .map(m => groupRange(m)).filter((r): r is Range => !!r),
+    account: t => {
+        const out: Range[] = all(/(?:account|acct|policy|claim|member|customer|reference|ref|contract|certificate)\s*(?:no\.?|number|num\.?|#|id)?\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{5,19}(?:[ \t]*-[ \t]*\d{1,3})?)/i, t)
+            .filter(m => /\d/.test(m[1]))
+            .map(m => groupRange(m)).filter((r): r is Range => !!r);
+        // Forms often print the label ("POLICY NUMBER:") in the body but the value elsewhere (header/footer box).
+        // If the page has such a label, also flag identifier-shaped tokens: 8-20 chars, upper-case letters mixed
+        // with at least 6 digits (e.g. "3602HF059663 - 26"). Form codes with spaces ("CG 32 33 05 07") don't match.
+        if (/(?:policy|claim|account|acct|member|certificate|contract)\s*(?:no\.?|number|num\.?|#)/i.test(t)) {
+            for (const m of all(/(?<![A-Z0-9-])(?=[A-Z0-9-]*[A-Z])(?=(?:[A-Z0-9-]*\d){6})[A-Z0-9][A-Z0-9-]{7,19}(?:[ \t]*-[ \t]*\d{1,3})?(?![A-Z0-9])/, t)) {
+                out.push({ start: m.index, end: m.index + m[0].length });
+            }
+        }
+        return out;
+    },
     idDoc: t => all(/(?:passport|driver'?s?\s*licen[sc]e|licen[sc]e|d\.?l\.?)\s*(?:no\.?|number|num\.?|#)?\s*[:#]?\s*([A-Z0-9]{6,12})/i, t)
         .filter(m => /\d/.test(m[1]))
         .map(m => groupRange(m)).filter((r): r is Range => !!r),
@@ -130,6 +141,7 @@ export function findPii(
     enabled: Set<PiiCategoryId>,
     customTerms: string[],
     aiTerms: { text: string; category: PiiCategoryId }[] = [],
+    segs: TextSeg[] = [],
 ): PiiMatch[] {
     const taken: Range[] = [];
     const out: PiiMatch[] = [];
@@ -148,6 +160,22 @@ export function findPii(
     for (const cat of PRIORITY) {
         if (!enabled.has(cat)) continue;
         for (const r of FINDERS[cat](text)) add(cat, r);
+    }
+    // Layout-aware: values printed next to / below a label ("SSN", "Date of Birth"…) or in the column under a table header.
+    if (segs.length) {
+        for (const lr of findLabelledByLayout(text, segs)) {
+            if (!enabled.has(lr.category)) continue;
+            // A layout match that fully contains smaller rule matches (e.g. "3602HF059663 - 26") replaces them.
+            for (let i = out.length - 1; i >= 0; i--) {
+                const o = out[i];
+                if (o.source === 'rule' && o.start >= lr.start && o.end <= lr.end && (o.end - o.start) < (lr.end - lr.start)) {
+                    out.splice(i, 1);
+                    const ti = taken.findIndex(t => t.start === o.start && t.end === o.end);
+                    if (ti >= 0) taken.splice(ti, 1);
+                }
+            }
+            add(lr.category, lr);
+        }
     }
     // AI-identified strings: located by exact (whitespace-tolerant, case-insensitive) search so every
     // occurrence is covered. Rule-based matches above win on overlap.
@@ -178,4 +206,172 @@ export function maskValue(v: string): string {
     const s = v.trim();
     if (s.length <= 6) return '•'.repeat(s.length);
     return '•'.repeat(s.length - 4) + s.slice(-4);
+}
+
+
+// ── Page text assembly (reading order) ───────────────────────────────────────
+
+export interface PositionedItem { str: string; x: number; y: number; w: number; h: number }   // top-left-origin PDF points
+export interface TextSeg { start: number; end: number; x: number; y: number; w: number; h: number }
+
+/**
+ * Builds page text from pdfjs text items in VISUAL reading order. PDF content streams are not
+ * in reading order (headers, footers and form boxes are often written in any sequence), so items
+ * are grouped into lines by their y position and sorted left-to-right within each line; lines run
+ * top to bottom. This puts a label and the value printed next to it in the same text line.
+ */
+export function assemblePageText(items: PositionedItem[]): { text: string; segs: TextSeg[] } {
+    const live = items.filter(i => i.str && i.str.trim());
+    // Group into lines: sort by y, then start a new line when y moves beyond half a font height.
+    const byY = [...live].sort((a, b) => a.y - b.y || a.x - b.x);
+    const lines: PositionedItem[][] = [];
+    let lineY = -Infinity;
+    for (const it of byY) {
+        const last = lines[lines.length - 1];
+        if (last && Math.abs(it.y - lineY) <= Math.max(2, it.h * 0.5)) {
+            last.push(it);
+            lineY = (lineY * (last.length - 1) + it.y) / last.length; // running mean keeps the line stable
+        } else {
+            lines.push([it]);
+            lineY = it.y;
+        }
+    }
+    let text = '';
+    const segs: TextSeg[] = [];
+    lines.forEach((line, li) => {
+        line.sort((a, b) => a.x - b.x);
+        if (li > 0) text += '\n';
+        let prev: PositionedItem | null = null;
+        for (const it of line) {
+            if (prev) text += it.x - (prev.x + prev.w) > it.h * 0.2 ? ' ' : '';
+            const start = text.length;
+            text += it.str;
+            segs.push({ start, end: text.length, x: it.x, y: it.y, w: it.w, h: it.h });
+            prev = it;
+        }
+    });
+    return { text, segs };
+}
+
+
+// ── Redaction tags + text redaction ──────────────────────────────────────────
+
+/** Short tag printed on a redaction box / in redacted text, e.g. [SSN]. */
+export const PII_TAGS: Record<PiiCategoryId, string> = {
+    ssn: 'SSN', card: 'CARD', iban: 'IBAN', email: 'EMAIL', phone: 'PHONE', dob: 'DOB', account: 'ACCOUNT NO',
+    idDoc: 'ID DOC', ip: 'IP', address: 'ADDRESS', name: 'NAME', other: 'SENSITIVE', custom: 'REDACTED',
+};
+
+/** Replaces each range of `text` with `[TAG]` (or `[REDACTED]` when tagged is false). */
+export function redactText(text: string, hits: { start: number; end: number; category: PiiCategoryId }[], tagged = true): string {
+    let out = text;
+    for (const h of [...hits].sort((a, b) => b.start - a.start)) {
+        out = out.slice(0, h.start) + `[${tagged ? PII_TAGS[h.category] : 'REDACTED'}]` + out.slice(h.end);
+    }
+    return out;
+}
+
+// ── Label / table-column detection (layout-aware) ────────────────────────────
+
+type LabelCat = 'ssn' | 'dob' | 'account' | 'idDoc' | 'phone' | 'email' | 'name';
+
+const LABELS: { cat: LabelCat; re: string }[] = [
+    { cat: 'ssn',     re: 'ssn|ss#|social security(?: number| no\\.?)?|tax id(?: number| no\\.?)?|tin|ein|sin|national (?:id|insurance)(?: number| no\\.?)?|nino' },
+    { cat: 'dob',     re: 'dob|d\\.o\\.b\\.?|date of birth|birth ?date|birthday' },
+    { cat: 'account', re: '(?:policy|claim|account|acct|member|customer|certificate|contract|reference|ref|membership|subscriber|group|patient|employee|file)\\s*(?:no\\.?|number|num\\.?|#|id)' },
+    { cat: 'idDoc',   re: "passport(?:\\s*(?:no\\.?|number|#))?|driver'?s?\\s*licen[sc]e(?:\\s*(?:no\\.?|number|#))?|licen[sc]e\\s*(?:no\\.?|number|#)|id\\s*(?:no\\.?|number|#)|identification(?: number)?" },
+    { cat: 'phone',   re: 'phone(?:\\s*(?:no\\.?|number|#))?|telephone|tel\\.?|mobile(?:\\s*(?:no\\.?|number|#))?|cell(?:\\s*phone)?|fax' },
+    { cat: 'email',   re: 'e-?mail(?: address)?' },
+    { cat: 'name',    re: '(?:full |insured |applicant |claimant |patient |customer |member |employee )?name|insured|policy ?holder|claimant|applicant|beneficiary' },
+];
+const LABEL_ONLY = LABELS.map(l => ({ cat: l.cat, re: new RegExp(`^(?:${l.re})\\s*[:#.\\-]*$`, 'i') }));
+const LABEL_INLINE = LABELS.map(l => ({ cat: l.cat, re: new RegExp(`^(?:${l.re})\\s*[:#]\\s*(\\S.*)$`, 'i') }));
+
+const DATE_RE = /^(?:\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4}|[A-Za-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9},? \d{4})$/;
+
+function valueOk(cat: LabelCat, v: string): boolean {
+    const t = v.trim();
+    if (t.length < 3 || t.length > 60) return false;
+    if (LABEL_ONLY.some(l => l.re.test(t.replace(/\s*[:#]+$/, '')))) return false;   // another label, not a value
+    if (/^(n\/?a|none|nil|null|unknown|tbd|not applicable)$/i.test(t)) return false;
+    switch (cat) {
+        case 'dob':   return DATE_RE.test(t);
+        case 'email': return /@/.test(t);
+        case 'name':  return /^(?:Mr\.?|Mrs\.?|Ms\.?|Dr\.?)?\s*[A-Z][a-z'-]+(?:\s+(?:[A-Z]\.?|[A-Z][a-z'-]+))+$/.test(t);
+        default:      return /\d/.test(t) && (t.match(/\d/g) || []).length >= 3;
+    }
+}
+
+interface Cell { start: number; end: number; x: number; y: number; w: number; h: number; str: string }
+
+/** Merges adjacent same-line segments (gap < ~1 line height) into cells so "POLICY" + "NUMBER:" form one label. */
+function buildCells(text: string, segs: TextSeg[]): Cell[] {
+    const cells: Cell[] = [];
+    let cur: Cell | null = null;
+    let prev: TextSeg | null = null;
+    for (const sg of segs) {
+        const sameLine = prev && Math.abs(sg.y - prev.y) <= Math.max(2, sg.h * 0.5);
+        const gap = prev ? sg.x - (prev.x + prev.w) : Infinity;
+        if (cur && prev && sameLine && gap < sg.h * 0.9 && sg.start >= prev.end) {
+            cur.end = sg.end; cur.w = sg.x + sg.w - cur.x; cur.h = Math.max(cur.h, sg.h);
+        } else {
+            if (cur) cells.push(cur);
+            cur = { start: sg.start, end: sg.end, x: sg.x, y: sg.y, w: sg.w, h: sg.h, str: '' };
+        }
+        prev = sg;
+    }
+    if (cur) cells.push(cur);
+    for (const c of cells) c.str = text.slice(c.start, c.end);
+    return cells;
+}
+
+/**
+ * Finds values that are printed beside a label (same line, to its right), or in the column beneath a
+ * label/table header, using the segment positions. Complements the regex rules, which only see text order.
+ */
+export function findLabelledByLayout(text: string, segs: TextSeg[]): (Range & { category: PiiCategoryId })[] {
+    const cells = buildCells(text, segs);
+    const out: (Range & { category: PiiCategoryId })[] = [];
+    const labelOf = (c: Cell) => { const t = c.str.trim(); return LABEL_ONLY.find(l => l.re.test(t)); };
+    const isLabel = (c: Cell) => !!labelOf(c);
+
+    cells.forEach((c, ci) => {
+        const t = c.str.trim();
+        // "Label: value" inside a single cell (colon/# required to avoid false positives).
+        for (const l of LABEL_INLINE) {
+            const m = l.re.exec(t);
+            if (m && valueOk(l.cat, m[1])) {
+                const idx = c.str.lastIndexOf(m[1]);
+                out.push({ category: l.cat, start: c.start + idx, end: c.start + idx + m[1].trimEnd().length });
+                return;
+            }
+        }
+        const lab = labelOf(c);
+        if (!lab) return;
+
+        // Value to the right on the same line.
+        const right = cells.find((o, oi) => oi > ci && Math.abs(o.y - c.y) <= Math.max(2, c.h * 0.5) && o.x >= c.x + c.w - 1);
+        const rightIsLabel = right ? isLabel(right) : false;
+        if (right && !rightIsLabel) {
+            if (valueOk(lab.cat, right.str)) out.push({ category: lab.cat, start: right.start, end: right.start + right.str.trimEnd().length });
+            return;
+        }
+
+        // Column beneath (table header, or a stacked label/value form).
+        const tableMode = rightIsLabel || cells.some(o => o !== c && Math.abs(o.y - c.y) <= Math.max(2, c.h * 0.5) && isLabel(o));
+        const tol = Math.max(3, c.h * 0.6);
+        const below = cells
+            .filter(o => o.y > c.y + c.h * 0.4 && o.x < c.x + c.w + tol && o.x + o.w > c.x - tol)
+            .sort((a, b) => a.y - b.y);
+        let prevY = c.y, misses = 0;
+        for (const o of below) {
+            if (o.y - prevY > Math.max(o.h, c.h) * 2.6) break;           // end of the table/column
+            if (isLabel(o)) break;                                       // next header/label
+            if (valueOk(lab.cat, o.str)) { out.push({ category: lab.cat, start: o.start, end: o.start + o.str.trimEnd().length }); misses = 0; }
+            else if (++misses >= 2) break;
+            prevY = o.y;
+            if (!tableMode) break;                                       // stacked form: one value only; tables: whole column
+        }
+    });
+    return out;
 }

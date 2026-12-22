@@ -2,7 +2,6 @@ import React, { useState, useCallback } from 'react';
 import { MockedXmlBundle, SyntheticDataResult } from '../types';
 import { generateSyntheticDataFromXsd } from '../services/llmService';
 import { generateMockedXmlsFromTestCases } from '../services/mockedXmlsService';
-import ResultsTable from './ResultsTable';
 import Loader from './Loader';
 import { DocumentTextIcon } from './icons/DocumentTextIcon';
 import { XmlFileIcon } from './icons/XmlFileIcon';
@@ -91,12 +90,12 @@ function parseFieldsFromXml(xmlString: string): { field: string; value: string }
 // ── Category badge colours ────────────────────────────────────────────────────
 
 const CATEGORY_COLORS: Record<string, string> = {
-    'Happy Path':  'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
-    'Mandatory':   'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300',
-    'Boundary':    'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300',
-    'Conditional': 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300',
-    'Format':      'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300',
-    'Calculation': 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-300',
+    'Happy Path':  'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300',
+    'Mandatory':   'bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300',
+    'Boundary':    'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300',
+    'Conditional': 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300',
+    'Format':      'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300',
+    'Calculation': 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300',
 };
 
 // ── Bundle XML card ───────────────────────────────────────────────────────────
@@ -122,7 +121,7 @@ const BundleCard: React.FC<{
     };
 
     return (
-        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-white dark:bg-slate-800 shadow-sm">
             <div className="bg-slate-50 dark:bg-slate-700/50 px-5 py-4 flex items-start justify-between gap-4">
                 <div className="flex-1 min-w-0">
                     <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">
@@ -134,7 +133,7 @@ const BundleCard: React.FC<{
                             const cat = categoryOf(id);
                             const cls = CATEGORY_COLORS[cat] ?? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300';
                             return (
-                                <span key={id} title={cat || id} className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${cls}`}>
+                                <span key={id} title={cat || id} className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
                                     {id}
                                 </span>
                             );
@@ -142,12 +141,12 @@ const BundleCard: React.FC<{
                     </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                    <button onClick={handleDownload} className="text-xs bg-indigo-600 text-white font-medium py-1.5 px-3 rounded-lg hover:bg-indigo-700 transition-colors">
+                    <button onClick={handleDownload} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors">
                         Download XML
                     </button>
                     <button
                         onClick={() => setExpanded(v => !v)}
-                        className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 font-medium py-1.5 px-3 rounded-lg border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-600 transition-colors"
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                     >
                         {expanded ? 'Collapse' : 'Expand'}
                     </button>
@@ -268,200 +267,217 @@ const SyntheticDataGenerator: React.FC = () => {
         { key: 'value', label: 'Generated Synthetic Value' },
     ];
 
+    const DownloadIcon = (
+        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
+    );
+    const exportBtnCls = 'flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors';
+
+    const statTiles: { label: string; value: number; color: string }[] = xmlBundles
+        ? [
+            { label: 'XML Bundles', value: xmlBundles.length, color: 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' },
+            { label: 'Test Cases Covered', value: coveredCount, color: 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300' },
+        ]
+        : [
+            { label: 'Fields Generated', value: extractedData?.length ?? 0, color: 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300' },
+        ];
+
     return (
-        <div className="max-w-6xl mx-auto bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
-            <div className="text-center mb-6">
-                <h2 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center justify-center gap-3">
-                    <DocumentTextIcon className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
-                    Test Data Generation
-                </h2>
-                <p className="mt-2 text-slate-600 dark:text-slate-400">
-                    Upload an XSD schema to generate synthetic XML data. Optionally add a test cases CSV to generate grouped XML bundles covering each test case.
-                </p>
-            </div>
+        <div className="max-w-6xl mx-auto space-y-4">
 
-            {/* ── Upload section ── */}
+            {/* ── Upload ── */}
             {!hasResults && !isLoading && (
-                <div className="space-y-6">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* Step 1: XSD */}
-                        <div>
-                            <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                                1. Upload XML Schema (XSD) <span className="text-red-500">*</span>
-                            </h3>
-                            {!xsdFile ? (
-                                <FileUploader
-                                    onFileChange={setXsdFile}
-                                    acceptedFileType='.xsd'
-                                    fileTypeName='XSD Schema'
-                                    icon={<XmlFileIcon className="w-12 h-12 mb-4 text-slate-500 dark:text-slate-400" />}
-                                />
-                            ) : (
-                                <div className="bg-slate-100 dark:bg-slate-700 p-6 rounded-lg flex flex-col items-center border-2 border-dashed border-green-500 h-full">
-                                    <XmlFileIcon className="w-10 h-10 mb-2 text-green-600 dark:text-green-400" />
-                                    <p className="font-semibold text-green-600 dark:text-green-400">XSD Ready</p>
-                                    <p className="text-sm truncate w-full px-4 text-center mt-1 text-slate-600 dark:text-slate-300">{xsdFile.name}</p>
-                                    <button onClick={() => setXsdFile(null)} className="text-sm text-indigo-500 hover:underline mt-3">Change File</button>
+                <>
+                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
+                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Upload XML Schema (XSD) <span className="text-red-500">*</span>
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+                            Upload an XSD schema to generate synthetic XML data.
+                        </p>
+                        {!xsdFile ? (
+                            <FileUploader
+                                onFileChange={setXsdFile}
+                                acceptedFileType='.xsd'
+                                fileTypeName='XSD Schema'
+                                icon={<XmlFileIcon className="w-12 h-12 mb-4 text-slate-400" />}
+                            />
+                        ) : (
+                            <div className="flex items-center gap-3">
+                                <div className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-sm text-slate-700 dark:text-slate-200 min-w-0">
+                                    <svg className="w-4 h-4 text-emerald-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                                    </svg>
+                                    <span className="truncate font-medium">{xsdFile.name}</span>
                                 </div>
-                            )}
-                        </div>
-
-                        {/* Step 2: Test Cases CSV (optional) */}
-                        <div>
-                            <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                2. Upload Test Cases CSV{' '}
-                                <span className="text-slate-400 font-normal">(optional — from Test Case Generator)</span>
-                            </h3>
-                            <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
-                                When provided, generates grouped XML bundles — one per scenario — each tagged with the test case IDs it covers.
-                            </p>
-                            {!testCasesCsvFile ? (
-                                <FileUploader
-                                    onFileChange={setTestCasesCsvFile}
-                                    acceptedFileType='.csv'
-                                    fileTypeName='Test Cases CSV'
-                                    icon={<DocumentTextIcon className="w-12 h-12 mb-4 text-slate-500 dark:text-slate-400" />}
-                                />
-                            ) : (
-                                <div className="bg-slate-100 dark:bg-slate-700 p-6 rounded-lg flex flex-col items-center border-2 border-dashed border-indigo-400">
-                                    <DocumentTextIcon className="w-10 h-10 mb-2 text-indigo-500 dark:text-indigo-400" />
-                                    <p className="font-semibold text-indigo-600 dark:text-indigo-400">Test Cases CSV Ready</p>
-                                    <p className="text-sm truncate w-full px-4 text-center mt-1 text-slate-600 dark:text-slate-300">{testCasesCsvFile.name}</p>
-                                    <button onClick={() => setTestCasesCsvFile(null)} className="text-sm text-indigo-500 hover:underline mt-3">Remove</button>
-                                </div>
-                            )}
-                        </div>
+                                <button onClick={() => setXsdFile(null)} className="text-xs text-indigo-500 hover:underline flex-shrink-0">Change</button>
+                            </div>
+                        )}
                     </div>
 
-                    {xsdFile && (
-                        <div className="text-center pt-2">
-                            <button
-                                onClick={handleProcess}
-                                className="bg-indigo-600 text-white font-bold py-4 px-10 rounded-xl hover:bg-indigo-700 focus:outline-none focus:ring-4 focus:ring-indigo-300 dark:focus:ring-indigo-800 transition-all duration-300 transform hover:scale-105 shadow-lg"
-                            >
-                                {isBundleMode ? 'Generate XML Bundles' : 'Generate Test XML'}
-                            </button>
+                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm">
+                        <div className="flex items-start justify-between gap-4 mb-3">
+                            <div>
+                                <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">Test Cases CSV</h3>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Optional — export from the Test Case Generator. When provided, generates grouped XML bundles, one per scenario, each tagged with the test case IDs it covers.
+                                </p>
+                            </div>
+                            <span className="flex-shrink-0 text-xs text-slate-400 dark:text-slate-500 mt-0.5">Optional</span>
                         </div>
-                    )}
-                </div>
-            )}
+                        {!testCasesCsvFile ? (
+                            <FileUploader
+                                onFileChange={setTestCasesCsvFile}
+                                acceptedFileType='.csv'
+                                fileTypeName='Test Cases CSV'
+                                icon={<DocumentTextIcon className="w-12 h-12 mb-4 text-slate-400" />}
+                            />
+                        ) : (
+                            <div className="flex items-center gap-3">
+                                <div className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-sm text-slate-700 dark:text-slate-200 min-w-0">
+                                    <svg className="w-4 h-4 text-emerald-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
+                                    </svg>
+                                    <span className="truncate font-medium">{testCasesCsvFile.name}</span>
+                                </div>
+                                <button onClick={() => setTestCasesCsvFile(null)} className="text-xs text-indigo-500 hover:underline flex-shrink-0">Remove</button>
+                            </div>
+                        )}
+                    </div>
 
-            {isLoading && <Loader />}
-
-            {error && (
-                <div className="text-center text-red-500 dark:text-red-400 bg-red-100 dark:bg-red-900/20 p-4 rounded-lg">
-                    <p className="font-bold">An Error Occurred</p>
-                    <p>{error}</p>
-                    <button onClick={handleReset} className="mt-4 bg-red-500 text-white font-bold py-2 px-4 rounded-lg hover:bg-red-600 transition-colors">
-                        Try Again
+                    <button
+                        onClick={handleProcess}
+                        disabled={!xsdFile || isLoading}
+                        className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors"
+                    >
+                        {isBundleMode ? 'Generate XML Bundles' : 'Generate Test XML'}
                     </button>
+                </>
+            )}
+
+            {/* ── Loading ── */}
+            {isLoading && (
+                <div className="flex flex-col items-center justify-center py-16 gap-4">
+                    <Loader />
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                        {isBundleMode ? 'Generating XML bundles from test cases…' : 'Generating synthetic test data…'}
+                    </p>
                 </div>
             )}
 
-            {/* ── Bundle mode results ── */}
-            {xmlBundles && xmlBundles.length > 0 && (
-                <div>
-                    <div className="mb-5 bg-slate-100 dark:bg-slate-700 p-4 rounded-lg flex flex-col md:flex-row justify-between items-center gap-4">
-                        <div>
-                            <h3 className="font-bold text-lg text-slate-800 dark:text-white">Generation Summary</h3>
-                            <p className="text-slate-600 dark:text-slate-300 text-sm">
-                                Generated{' '}
-                                <span className="font-bold text-indigo-600 dark:text-indigo-400">{xmlBundles.length}</span>{' '}
-                                XML bundle{xmlBundles.length !== 1 ? 's' : ''} covering{' '}
-                                <span className="font-bold text-indigo-600 dark:text-indigo-400">{coveredCount}</span>{' '}
-                                test case{coveredCount !== 1 ? 's' : ''}
-                            </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                        <SaveToProjectButton
-                            accelerator="Test Data"
-                            title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${xmlBundles.length} bundles)`}
-                            summary={`${xmlBundles.length} XML bundles covering ${coveredCount} test cases`}
-                            getPayload={() => ({
-                                mode: 'bundle',
-                                xsdFile: xsdFile?.name ?? null,
-                                bundles: xmlBundles.slice(0, 500).map(b => ({ description: b.description, testCaseIds: b.testCaseIds, xmlContent: b.xmlContent })),
-                            })}
-                        />
-                        <button onClick={handleReset} className="bg-slate-200 text-slate-700 font-semibold py-2 px-4 rounded-lg hover:bg-slate-300 dark:bg-slate-600 dark:text-slate-200 dark:hover:bg-slate-500 transition-colors text-sm">
-                            Reset / Start Over
-                        </button>
-                        </div>
-                    </div>
-
-                    {/* Badge legend */}
-                    <div className="mb-4 flex flex-wrap gap-2 items-center">
-                        <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Category colours:</span>
-                        {Object.entries(CATEGORY_COLORS).map(([cat, cls]) => (
-                            <span key={cat} className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${cls}`}>{cat}</span>
-                        ))}
-                    </div>
-
-                    <div className="space-y-4">
-                        {xmlBundles.map((bundle, idx) => (
-                            <BundleCard key={idx} bundle={bundle} index={idx} total={xmlBundles.length} testCaseRows={testCaseRows} />
-                        ))}
-                    </div>
-
-                    <div className="text-center mt-8">
-                        <button onClick={handleReset} className="bg-slate-200 text-slate-700 font-bold py-3 px-6 rounded-lg hover:bg-slate-300 dark:bg-slate-600 dark:text-slate-200 dark:hover:bg-slate-500 transition-all duration-300">
-                            Reset / Start Over
-                        </button>
-                    </div>
+            {/* ── Error ── */}
+            {error && (
+                <div className="px-4 py-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-sm text-red-700 dark:text-red-400 flex items-center justify-between gap-4">
+                    <span>{error}</span>
+                    <button onClick={handleReset} className="text-xs font-semibold underline flex-shrink-0">Try Again</button>
                 </div>
             )}
 
-            {/* ── Single XML mode results ── */}
-            {extractedData && extractedData.length > 0 && (
-                <div>
-                    <div className="mb-6 bg-slate-100 dark:bg-slate-700 p-4 rounded-lg flex flex-col md:flex-row justify-between items-center gap-4">
-                        <div>
-                            <h3 className="font-bold text-lg text-slate-800 dark:text-white">Generation Summary</h3>
-                            <p className="text-slate-600 dark:text-slate-300 text-sm">
-                                Generated synthetic data for{' '}
-                                <span className="font-bold text-indigo-600 dark:text-indigo-400">{extractedData.length}</span>{' '}
-                                elements/attributes from the schema.
-                            </p>
+            {/* ── Results ── */}
+            {hasResults && !isLoading && (
+                <div className="space-y-5">
+                    {/* Summary stats */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {statTiles.map(({ label, value, color }) => (
+                            <div key={label} className={`rounded-xl p-4 text-center ${color}`}>
+                                <div className="text-2xl font-bold">{value}</div>
+                                <div className="text-xs font-medium mt-0.5 opacity-80">{label}</div>
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* Legend + Export bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex gap-1.5 flex-wrap items-center">
+                            {xmlBundles && (
+                                <>
+                                    <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Category colours:</span>
+                                    {Object.entries(CATEGORY_COLORS).map(([cat, cls]) => (
+                                        <span key={cat} className={`inline-flex px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>{cat}</span>
+                                    ))}
+                                </>
+                            )}
                         </div>
                         <div className="flex gap-2">
-                            <button onClick={handleDownloadCsv} className="bg-white dark:bg-slate-800 text-slate-700 dark:text-white border border-slate-300 dark:border-slate-600 font-medium py-2 px-4 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors text-sm">
-                                Download CSV
-                            </button>
-                            <SaveToProjectButton
-                                accelerator="Test Data"
-                                title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${extractedData.length} fields)`}
-                                summary={`${extractedData.length} synthetic fields generated`}
-                                getPayload={() => ({
-                                    mode: 'basic',
-                                    xsdFile: xsdFile?.name ?? null,
-                                    extractedData: extractedData.slice(0, 500),
-                                    generatedXml,
-                                })}
-                            />
-                            {generatedXml && (
-                                <button onClick={handleDownloadXml} className="bg-indigo-600 text-white font-medium py-2 px-4 rounded-lg hover:bg-indigo-700 transition-colors text-sm">
-                                    Download XML
-                                </button>
+                            {extractedData && (
+                                <button onClick={handleDownloadCsv} className={exportBtnCls}>{DownloadIcon}CSV</button>
                             )}
+                            {extractedData && generatedXml && (
+                                <button onClick={handleDownloadXml} className={exportBtnCls}>{DownloadIcon}XML</button>
+                            )}
+                            {xmlBundles ? (
+                                <SaveToProjectButton
+                                    accelerator="Test Data"
+                                    title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${xmlBundles.length} bundles)`}
+                                    summary={`${xmlBundles.length} XML bundles covering ${coveredCount} test cases`}
+                                    getPayload={() => ({
+                                        mode: 'bundle',
+                                        xsdFile: xsdFile?.name ?? null,
+                                        bundles: xmlBundles.slice(0, 500).map(b => ({ description: b.description, testCaseIds: b.testCaseIds, xmlContent: b.xmlContent })),
+                                    })}
+                                />
+                            ) : extractedData && (
+                                <SaveToProjectButton
+                                    accelerator="Test Data"
+                                    title={`Test Data - ${xsdFile?.name ?? 'XSD'} (${extractedData.length} fields)`}
+                                    summary={`${extractedData.length} synthetic fields generated`}
+                                    getPayload={() => ({
+                                        mode: 'basic',
+                                        xsdFile: xsdFile?.name ?? null,
+                                        extractedData: extractedData.slice(0, 500),
+                                        generatedXml,
+                                    })}
+                                />
+                            )}
+                            <button onClick={handleReset} className={exportBtnCls}>Reset</button>
                         </div>
                     </div>
 
-                    <ResultsTable data={extractedData} headers={resultHeaders} title="Extraction Results" />
+                    {/* Bundle mode */}
+                    {xmlBundles && xmlBundles.length > 0 && (
+                        <div className="space-y-4">
+                            {xmlBundles.map((bundle, idx) => (
+                                <BundleCard key={idx} bundle={bundle} index={idx} total={xmlBundles.length} testCaseRows={testCaseRows} />
+                            ))}
+                        </div>
+                    )}
 
-                    {generatedXml && (
-                        <div className="mt-6">
-                            <h3 className="text-lg font-bold mb-2 text-slate-900 dark:text-white">Generated XML Preview</h3>
-                            <pre className="w-full h-64 overflow-auto bg-slate-50 dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-700 dark:text-slate-300 scrollbar-thin">
+                    {/* Single XML mode */}
+                    {extractedData && (
+                        extractedData.length === 0 ? (
+                            <div className="py-12 text-center text-sm text-slate-400 dark:text-slate-500">No fields were generated.</div>
+                        ) : (
+                            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                                <table className="w-full text-sm">
+                                    <thead className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+                                        <tr>
+                                            {resultHeaders.map(h => (
+                                                <th key={h.key} className={`text-left px-4 py-3 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap ${h.className ?? ''}`}>
+                                                    {h.label}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                                        {extractedData.map((row, i) => (
+                                            <tr key={i} className="bg-white dark:bg-slate-800/50 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors align-top">
+                                                <td className="px-4 py-3 font-medium text-slate-800 dark:text-slate-200">{row.field}</td>
+                                                <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-400 break-all">{row.value}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )
+                    )}
+
+                    {extractedData && generatedXml && (
+                        <div>
+                            <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">Generated XML Preview</h3>
+                            <pre className="w-full h-64 overflow-auto bg-slate-50 dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-700 dark:text-slate-300 scrollbar-thin">
                                 {generatedXml}
                             </pre>
                         </div>
                     )}
-
-                    <div className="text-center mt-8">
-                        <button onClick={handleReset} className="bg-slate-200 text-slate-700 font-bold py-3 px-6 rounded-lg hover:bg-slate-300 dark:bg-slate-600 dark:text-slate-200 dark:hover:bg-slate-500 transition-all duration-300">
-                            Reset / Start Over
-                        </button>
-                    </div>
                 </div>
             )}
         </div>

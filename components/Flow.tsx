@@ -62,6 +62,8 @@ import {
 } from '../services/llmService';
 import { generateMockedXmlsFromTestCases } from '../services/mockedXmlsService';
 import { SETTINGS_STORAGE_KEY } from '../contexts/SettingsContext';
+import { PII_CATEGORIES, PII_TAGS, assemblePageText, findPii, redactText } from '../services/piiDetectionService';
+import type { PiiCategoryId } from '../services/piiDetectionService';
 import type { BusinessRule, TestCase, MockedXmlBundle, DataMapping, XPathMapping } from '../types';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -117,6 +119,36 @@ async function extractDocxHtml(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
   const result = await mammoth.convertToHtml({ arrayBuffer: buf });
   return result.value;
+}
+
+// Rule-based PII redaction of a document's text (no AI call, nothing leaves the browser): used by the optional
+// "Redact PII" step so documents are cleaned before their text goes to an LLM. Hits become [SSN]-style tags.
+async function redactDocumentText(file: File): Promise<{ text: string; byCategory: Record<string, number> }> {
+  const enabled = new Set<PiiCategoryId>(PII_CATEGORIES.filter(c => c.defaultOn).map(c => c.id));
+  const byCategory: Record<string, number> = {};
+  const redact = (t: string, segs: any[]) => {
+    const hits = findPii(t, enabled, [], [], segs);
+    for (const h of hits) byCategory[PII_TAGS[h.category]] = (byCategory[PII_TAGS[h.category]] ?? 0) + 1;
+    return redactText(t, hits, true);
+  };
+  if (file.name.toLowerCase().endsWith('.pdf')) {
+    const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages: string[] = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const vp = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      const items = (content.items as any[]).filter(it => 'str' in it && it.str && it.str.trim()).map(it => {
+        const tr = pdfjs.Util.transform(vp.transform, it.transform);
+        return { str: it.str as string, x: tr[4], y: tr[5], w: (it.width as number) || 0, h: Math.hypot(tr[2], tr[3]) || 10 };
+      });
+      const { text, segs } = assemblePageText(items);
+      pages.push(redact(text, segs));
+    }
+    return { text: pages.join('\n\n'), byCategory };
+  }
+  const { value } = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+  return { text: redact(value, []), byCategory };
 }
 
 async function fileToBase64(file: File): Promise<string> {
@@ -193,6 +225,7 @@ const FLOWS: FlowDef[] = [
       { id: 'xsdFile',       label: 'XSD Schema File',               accept: '.xsd',            required: true,  hint: 'XML schema the generated bundles must conform to.' },
     ],
     steps: [
+      { id: 'redact-pii', title: 'Redact PII', optional: true, description: 'Optional: masks personal data (SSNs, cards, emails, phones, policy numbers…) in the document text before it is sent to the AI. Rule-based, runs in your browser.' },
       { id: 'extract-rules',       title: 'Extract Business Rules',  description: 'AI reads the source document and identifies all validation, conditional, calculation, and presentation rules.' },
       { id: 'generate-test-cases', title: 'Generate Test Cases',     description: 'Converts every extracted rule into categorised test cases (happy path, boundary, conditional, format, calculation).' },
       { id: 'generate-xml-bundles',title: 'Generate XML Bundles',    description: 'Produces a minimal set of XML documents that together cover all test cases, strictly conforming to the XSD.' },
@@ -238,6 +271,7 @@ const FLOWS: FlowDef[] = [
       { id: 'pdfFiles', label: 'PDF Documents (2 or more)', accept: '.pdf', required: true, multiple: true, hint: 'Upload all PDFs to analyse. The flow groups them by similarity and compares the closest pair.' },
     ],
     steps: [
+      { id: 'redact-pii', title: 'Redact PII', optional: true, description: 'Optional: masks personal data in every PDF\'s text before grouping and AI comparison. Rule-based, runs in your browser.' },
       { id: 'group-documents',    title: 'Group Documents',    description: 'Analyses word overlap between PDFs, clusters them into similarity groups, and selects the most similar pair for comparison.' },
       { id: 'semantic-comparison',title: 'Semantic Comparison',description: 'AI compares the selected pair, identifying both meaning differences and semantically-equivalent paraphrases.' },
     ],
@@ -313,10 +347,14 @@ async function generateBundlesForFlow(xsdContent: string, testCasesText: string)
 
 const FLOW_RUNNERS: Record<string, Record<string, StepRunner>> = {
   'template-testing': {
+    'redact-pii': async (shared) => {
+      const { text, byCategory } = await redactDocumentText(shared.sourceDocFile as File);
+      return { sourceDocText: text, piiSummary: byCategory };
+    },
     'extract-rules': async (shared) => {
       const file = shared.sourceDocFile as File;
       const isPdf = file.name.toLowerCase().endsWith('.pdf');
-      const docText = isPdf ? await extractPdfText(file) : await extractDocxText(file);
+      const docText = (shared.sourceDocText as string | undefined) ?? (isPdf ? await extractPdfText(file) : await extractDocxText(file));
       const { rules } = await extractBusinessRules(docText);
       return { businessRules: rules };
     },
@@ -355,9 +393,17 @@ const FLOW_RUNNERS: Record<string, Record<string, StepRunner>> = {
     },
   },
   'rationalize-compare': {
+    'redact-pii': async (shared) => {
+      const files = shared.pdfFiles as File[];
+      const results = await Promise.all(files.map(f => redactDocumentText(f)));
+      const piiSummary: Record<string, number> = {};
+      results.forEach(r => Object.entries(r.byCategory).forEach(([k, v]) => { piiSummary[k] = (piiSummary[k] ?? 0) + v; }));
+      return { redactedPdfTexts: results.map(r => r.text), piiSummary };
+    },
     'group-documents': async (shared) => {
       const files = shared.pdfFiles as File[];
-      const docs  = await Promise.all(files.map(async f => ({ file: f, text: await extractPdfText(f) })));
+      const redacted = shared.redactedPdfTexts as string[] | undefined;
+      const docs  = await Promise.all(files.map(async (f, i) => ({ file: f, text: redacted?.[i] ?? await extractPdfText(f) })));
       const bags  = docs.map(d => tokenize(d.text));
       let bestSim = -1; let pairA = 0; let pairB = Math.min(1, docs.length - 1);
       for (let i = 0; i < docs.length; i++) {
@@ -484,6 +530,19 @@ const FlowValidatorPanel: React.FC<{ shared: SharedData }> = ({ shared }) => {
 // ── Step Result Renderer ──────────────────────────────────────────────────────
 
 function renderStepResult(flowId: string, stepId: string, _result: any, shared: SharedData): React.ReactNode {
+  if (stepId === 'redact-pii') {
+    const by = Object.entries((shared.piiSummary ?? {}) as Record<string, number>);
+    const total = by.reduce((n, [, v]) => n + v, 0);
+    return (
+      <div className="space-y-2">
+        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">{total === 0 ? 'No PII found — text passed on unchanged.' : `${total} value${total !== 1 ? 's' : ''} masked before the AI sees the text`}</p>
+        <div className="flex flex-wrap gap-2">
+          {by.map(([k, v]) => <span key={k} className="px-2 py-0.5 text-xs rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 font-medium">[{k}]: {v}</span>)}
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">Rule-based only; names and free-text addresses are not detected here. Use the PII Detector &amp; Redactor tool (with AI) for a full review.</p>
+      </div>
+    );
+  }
   if (flowId === 'template-testing') {
     if (stepId === 'extract-rules') {
       const rules = (shared.businessRules ?? []) as BusinessRule[];

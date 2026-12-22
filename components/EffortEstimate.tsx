@@ -10,7 +10,9 @@
 //   each activity's hours are split BA / Build / QA; PMO = PMO % × (BA + Build + QA)
 //   "with accelerators"   = each activity's hours reduced by its saving %
 // Resources & timeline: delivery hours (BA+Build+QA) are spread over a Lead / Senior / Junior pyramid, Manager = PMO hours.
-// Phases are laid out with a 25 % overlap and durations proportional to their hours (a tentative plan, not a schedule).
+// Each role is on the project for a window (default: Manager and Lead throughout, Senior joins late and stays, Junior joins later
+// and leaves early). People = role hours / (window months x hours per person per month, default 180), shown month by month.
+// Phases (incl. Integration and Vendor testing as their own bars) overlap 25 % with durations proportional to their hours: a tentative plan.
 // Price = total hours × blended rate × (1 + contingency).
 
 import React, { useMemo, useState } from 'react';
@@ -21,11 +23,13 @@ import SaveToProjectButton from './SaveToProjectButton';
 type Role = 'ba' | 'build' | 'qa';
 const ROLES: { id: Role; label: string }[] = [{ id: 'ba', label: 'BA' }, { id: 'build', label: 'Build' }, { id: 'qa', label: 'QA' }];
 
-type PhaseId = 'discovery' | 'build' | 'test' | 'uat' | 'release' | 'hypercare';
+type PhaseId = 'discovery' | 'build' | 'integration' | 'test' | 'vendor' | 'uat' | 'release' | 'hypercare';
 const PHASES: { id: PhaseId; label: string; color: string }[] = [
     { id: 'discovery', label: 'Discovery & design',         color: 'bg-sky-500' },
     { id: 'build',     label: 'Build & unit test',          color: 'bg-indigo-500' },
+    { id: 'integration', label: 'Integration',            color: 'bg-teal-500' },
     { id: 'test',      label: 'Testing (SIT, regression…)', color: 'bg-violet-500' },
+    { id: 'vendor',    label: 'Vendor testing',             color: 'bg-orange-500' },
     { id: 'uat',       label: 'UAT support',                color: 'bg-amber-500' },
     { id: 'release',   label: 'Deploy & training',          color: 'bg-emerald-500' },
     { id: 'hypercare', label: 'Hypercare',                  color: 'bg-rose-500' },
@@ -65,8 +69,8 @@ const DEFAULT_ACTIVITIES: Activity[] = [
     { id: 'build',     name: 'Build',                         group: 'form', phase: 'build',     enabled: true, pct: 40, saving: 10, split: sp(0, 100, 0),  hint: 'Build the template in the target CCM tool.' },
     { id: 'unit',      name: 'Unit test (with mocked-up data)', group: 'form', phase: 'build',   enabled: true, pct: 15, saving: 30, split: sp(0, 40, 60),  hint: 'Developer / QA unit testing on mock data (Test Cases + Test Data).' },
     // Counted: every integration / vendor adds effort
-    { id: 'integration', name: 'Integration',                 group: 'project', phase: 'build', enabled: true,  pct: 0, unit: { label: 'integrations', count: 2, hoursEach: 80 }, saving: 0, split: sp(10, 80, 10), hint: 'Each upstream data source or downstream channel/system to connect. Enter how many.' },
-    { id: 'vendor',    name: 'Vendor testing',                group: 'project', phase: 'test',  enabled: false, pct: 0, unit: { label: 'vendors', count: 1, hoursEach: 60 },       saving: 0, split: sp(20, 10, 70), hint: 'Each print / mail / delivery vendor to certify with. Enter how many.' },
+    { id: 'integration', name: 'Integration',                 group: 'project', phase: 'integration', enabled: true,  pct: 0, unit: { label: 'integrations', count: 2, hoursEach: 80 }, saving: 0, split: sp(10, 80, 10), hint: 'Each upstream data source or downstream channel/system to connect. Enter how many.' },
+    { id: 'vendor',    name: 'Vendor testing',                group: 'project', phase: 'vendor', enabled: false, pct: 0, unit: { label: 'vendors', count: 1, hoursEach: 60 },       saving: 0, split: sp(20, 10, 70), hint: 'Each print / mail / delivery vendor to certify with. Enter how many.' },
     // Project-level: % of the form-level hours
     { id: 'sit',       name: 'SIT (system integration test)', group: 'project', phase: 'test',    enabled: true,  pct: 20, saving: 10, split: sp(10, 20, 70), hint: 'End-to-end system integration testing (Output Validator helps).' },
     { id: 'uat',       name: 'Support UAT',                   group: 'project', phase: 'uat',     enabled: true,  pct: 10, saving: 0,  split: sp(50, 20, 30), hint: 'Support business user acceptance testing and fix defects.' },
@@ -127,31 +131,38 @@ export function computeEstimate(acts: Activity[], formHours: number, pmoPct: num
 // ── Resources & timeline ─────────────────────────────────────────────────────
 
 type Level = 'lead' | 'senior' | 'junior';
+type RoleKey = 'mgr' | Level;
 const LEVELS: { id: Level; label: string }[] = [{ id: 'lead', label: 'Lead' }, { id: 'senior', label: 'Senior' }, { id: 'junior', label: 'Junior' }];
+const ROLE_ROWS: { id: RoleKey; label: string; color: string }[] = [
+    { id: 'mgr', label: 'Manager (PMO)', color: 'bg-slate-500' }, { id: 'lead', label: 'Lead', color: 'bg-indigo-500' },
+    { id: 'senior', label: 'Senior', color: 'bg-sky-500' }, { id: 'junior', label: 'Junior', color: 'bg-emerald-500' },
+];
 const WEEKS_PER_MONTH = 4.345;
 
-interface PlanOpts { mode: 'duration' | 'team'; durWeeks: number; team: Record<'mgr' | Level, number>; prodHours: number; pyramid: Record<Level, number> }
+interface Win { start: number; end: number }   // % of the project duration
+const DEFAULT_WINDOWS: Record<RoleKey, Win> = {
+    mgr: { start: 0, end: 100 },       // PMO across all months
+    lead: { start: 0, end: 100 },      // joins early, stays throughout
+    senior: { start: 20, end: 100 },   // joins slightly late, continues
+    junior: { start: 35, end: 85 },    // joins late, drops early
+};
+
+interface PlanOpts { mode: 'duration' | 'team'; durMonths: number; team: Record<RoleKey, number>; hoursPerMonth: number; pyramid: Record<Level, number>; windows: Record<RoleKey, Win> }
 interface PlacedPhase { id: PhaseId; label: string; color: string; hours: number; start: number; end: number }
 
-/** Lays phases out (durations ∝ hours, 25 % overlap, hypercare after release) scaled to `D` weeks, with the weekly FTE curve. */
-function schedule(phases: { id: PhaseId; label: string; color: string; hours: number }[], D: number, prod: number) {
+/** Lays phases out (durations proportional to hours, 25 % overlap, hypercare after release) scaled to `D` weeks. */
+function schedule(phases: { id: PhaseId; label: string; color: string; hours: number }[], D: number): PlacedPhase[] {
     const total = phases.reduce((n, p) => n + p.hours, 0);
-    if (!phases.length || total <= 0 || D <= 0) return { placed: [] as PlacedPhase[], curve: [] as number[], peak: 0, avg: 0 };
+    if (!phases.length || total <= 0 || D <= 0) return [];
     const w = phases.map(p => Math.max(p.hours / total, 0.05));
     const raw: { s: number; e: number }[] = [];
     phases.forEach((p, i) => {
         const ov = i === 0 || p.id === 'hypercare' ? 0 : 0.25;
-        const s = i === 0 ? 0 : raw[i - 1].e - ov * w[i];
-        raw.push({ s, e: s + w[i] });
+        const st = i === 0 ? 0 : raw[i - 1].e - ov * w[i];
+        raw.push({ s: st, e: st + w[i] });
     });
     const k = D / raw[raw.length - 1].e;
-    const placed: PlacedPhase[] = phases.map((p, i) => ({ ...p, start: raw[i].s * k, end: raw[i].e * k }));
-    const n = Math.max(1, Math.min(104, Math.ceil(D)));
-    const curve = Array.from({ length: n }, (_, i) => {
-        const t = ((i + 0.5) * D) / n;
-        return placed.reduce((sum, p) => (t >= p.start && t <= p.end ? sum + p.hours / ((p.end - p.start) * prod) : sum), 0);
-    });
-    return { placed, curve, peak: Math.max(...curve), avg: total / (D * prod) };
+    return phases.map((p, i) => ({ ...p, start: raw[i].s * k, end: raw[i].e * k }));
 }
 
 function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts) {
@@ -161,30 +172,62 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
     })).filter(p => p.hours > 0.01);
     const psum = o.pyramid.lead + o.pyramid.senior + o.pyramid.junior || 1;
     const share: Record<Level, number> = { lead: o.pyramid.lead / psum, senior: o.pyramid.senior / psum, junior: o.pyramid.junior / psum };
-    const prod = Math.max(1, o.prodHours);
+    const hpm = Math.max(1, o.hoursPerMonth);
+    const delivery = t.ba + t.build + t.qa;
+    const roleHoursTotal: Record<RoleKey, number> = { mgr: t.pmo, lead: delivery * share.lead, senior: delivery * share.senior, junior: delivery * share.junior };
+    // Joins/leaves snap to whole months so each month shows who is on the project.
+    const win = (r: RoleKey, Dm: number) => {
+        const nM = Dm > 0 ? Math.max(1, Math.ceil(Dm - 1e-9)) : 0;
+        const w = o.windows[r];
+        const startM = w.start <= 0 ? 0 : Math.min(nM - 1, Math.round((Dm * w.start) / 100));
+        const endM = w.end >= 100 ? nM : Math.min(nM, Math.max(startM + 1, Math.round((Dm * w.end) / 100)));
+        return { startM, endM, winM: Math.max(1, endM - startM), nM };
+    };
 
-    let D = o.durWeeks;
+    // Duration: as given, or (team mode) the fewest whole months in which every role fits the headcount entered.
+    let Dm = o.durMonths;
     if (o.mode === 'team') {
-        const D0 = 10, s0 = schedule(phases, D0, prod);
-        const needs = LEVELS.map(l => (share[l.id] > 0 ? (D0 * share[l.id] * s0.peak) / Math.max(o.team[l.id], 0.01) : 0));
-        needs.push(t.pmo > 0 ? t.pmo / (Math.max(o.team.mgr, 0.01) * prod) : 0);
-        D = Math.max(...needs, 0);
+        Dm = 0;
+        if (ROLE_ROWS.some(r => roleHoursTotal[r.id] > 0)) {
+            for (let n = 1; n <= 240; n++) {
+                Dm = n;
+                if (ROLE_ROWS.every(r => roleHoursTotal[r.id] <= o.team[r.id] * hpm * win(r.id, n).winM + 1e-6)) break;
+            }
+        }
     }
-    const s = schedule(phases, D, prod);
-    const levels = LEVELS.map(l => {
-        const fte = share[l.id] * s.peak;
-        const heads = o.mode === 'duration' ? (fte > 0 ? Math.max(1, Math.ceil(fte - 1e-9)) : 0) : o.team[l.id];
-        const avgFte = share[l.id] * s.avg;
+    const D = Dm * WEEKS_PER_MONTH;
+    const placed = schedule(phases, D);
+    const nM = win('mgr', Dm).nM;
+
+    const all = ROLE_ROWS.map(r => {
+        const hours = roleHoursTotal[r.id];
+        const { startM, endM, winM } = win(r.id, Dm);
+        const fte = hours / (winM * hpm);
+        const heads = o.mode === 'duration' ? (hours > 0 ? Math.max(1, Math.ceil(fte - 1e-9)) : 0) : o.team[r.id];
+        const monthHeads: number[] = [], monthHours: number[] = [];
+        for (let m = 0; m < nM; m++) {
+            const overlap = Math.max(0, Math.min(m + 1, endM) - Math.max(m, startM));
+            monthHeads.push(overlap > 1e-6 && hours > 0 ? heads : 0);
+            monthHours.push(hours * (overlap / winM));
+        }
+        const level = r.id === 'mgr' ? null : r.id;
         return {
-            id: l.id, label: l.label, share: share[l.id], fte, avgFte, heads,
-            util: heads > 0 ? avgFte / heads : 0,
-            hours: { ba: t.ba * share[l.id], build: t.build * share[l.id], qa: t.qa * share[l.id], total: (t.ba + t.build + t.qa) * share[l.id] },
+            id: r.id, label: r.label, color: r.color, share: level ? share[level] : 0, hours, fte, heads, util: heads > 0 ? fte / heads : 0,
+            startM, endM, monthHeads, monthHours,
+            hoursByRole: level ? { ba: t.ba * share[level], build: t.build * share[level], qa: t.qa * share[level] } : { ba: 0, build: 0, qa: 0 },
         };
     });
-    const mgrFte = D > 0 ? t.pmo / (D * prod) : 0;
-    const mgr = { fte: mgrFte, heads: o.mode === 'duration' ? (t.pmo > 0 ? Math.max(1, Math.ceil(mgrFte - 1e-9)) : 0) : o.team.mgr, hours: t.pmo };
-    const heads = levels.reduce((n, l) => n + l.heads, 0) + mgr.heads;
-    return { D, ...s, levels, mgr, heads, phases: s.placed };
+    const totalHeadsByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHeads[m], 0));
+    const totalHoursByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHours[m], 0));
+    const mgrRow = all[0];
+    return {
+        Dm, D, phases: placed, all, nM, totalHeadsByMonth, totalHoursByMonth, hpm,
+        mgr: { fte: mgrRow.fte, heads: mgrRow.heads, hours: mgrRow.hours },
+        levels: all.slice(1).map(r => ({ id: r.id as Level, label: r.label, share: r.share, fte: r.fte, heads: r.heads, util: r.util, hours: { ...r.hoursByRole, total: r.hours } })),
+        heads: all.reduce((n, r) => n + r.heads, 0),
+        fteTotal: all.reduce((n, r) => n + r.fte, 0),
+        peakHeads: Math.max(0, ...totalHeadsByMonth),
+    };
 }
 
 // ── Small UI helpers ──────────────────────────────────────────────────────────
@@ -224,10 +267,10 @@ const EffortEstimate: React.FC = () => {
     const [mode, setMode] = useState<'duration' | 'team'>('duration');
     const [durValue, setDurValue] = useState(6);
     const [durUnit, setDurUnit] = useState<'weeks' | 'months'>('months');
-    const [hoursPerWeek, setHoursPerWeek] = useState(40);
-    const [utilPct, setUtilPct] = useState(85);
+    const [hoursPerMonth, setHoursPerMonth] = useState(180);
     const [pyramid, setPyramid] = useState<Record<Level, number>>({ lead: 10, senior: 30, junior: 60 });
-    const [team, setTeam] = useState<Record<'mgr' | Level, number>>({ mgr: 1, lead: 1, senior: 3, junior: 6 });
+    const [windows, setWindows] = useState<Record<RoleKey, Win>>(DEFAULT_WINDOWS);
+    const [team, setTeam] = useState<Record<RoleKey, number>>({ mgr: 1, lead: 1, senior: 2, junior: 4 });
     // pricing
     const [rate, setRate] = useState(80);
     const [contingency, setContingency] = useState(0);
@@ -241,12 +284,11 @@ const EffortEstimate: React.FC = () => {
     const saving = calc.manual.total > 0 ? Math.round(((calc.manual.total - calc.accel.total) / calc.manual.total) * 100) : 0;
     const formShare = acts.filter(a => a.group === 'form' && a.enabled).reduce((n, a) => n + a.pct, 0);
 
-    const durWeeks = durUnit === 'months' ? durValue * WEEKS_PER_MONTH : durValue;
-    const prodHours = (hoursPerWeek * utilPct) / 100;
-    const planOpts: PlanOpts = { mode, durWeeks, team, prodHours, pyramid };
-    const plan = useMemo(() => buildPlan(calc.rows, view, shown, planOpts), [calc, view, shown, mode, durWeeks, team, prodHours, pyramid]);
-    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durWeeks, team, prodHours, pyramid]);
-    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durWeeks, team, prodHours, pyramid]);
+    const durMonths = durUnit === 'months' ? durValue : durValue / WEEKS_PER_MONTH;
+    const planOpts: PlanOpts = { mode, durMonths, team, hoursPerMonth, pyramid, windows };
+    const plan = useMemo(() => buildPlan(calc.rows, view, shown, planOpts), [calc, view, shown, mode, durMonths, team, hoursPerMonth, pyramid, windows]);
+    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows]);
+    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows]);
 
     const price = (hours: number) => hours * rate * (1 + contingency / 100);
 
@@ -292,9 +334,12 @@ const EffortEstimate: React.FC = () => {
             ['Total hours', Math.round(calc.manual.total), Math.round(calc.accel.total)],
             [], ['Pricing (USD)', 'Manual', 'With accelerators'], ['Blended rate / hour', rate, rate], ['Contingency %', contingency, contingency],
             ['Ballpark price', Math.round(price(calc.manual.total)), Math.round(price(calc.accel.total))],
-            [], [`Team plan (${view === 'accel' ? 'with accelerators' : 'manual'})`, 'Heads', 'Avg FTE'],
-            ['Manager (PMO)', plan.mgr.heads, f1(plan.mgr.fte)], ...plan.levels.map(l => [l.label, l.heads, f1(l.avgFte)]),
-            ['Duration (weeks)', f1(plan.D)], [], ['Phase', 'Start week', 'End week', 'Hours'],
+            [], [`Team plan (${view === 'accel' ? 'with accelerators' : 'manual'})`, 'People', 'Hours', `${hoursPerMonth} hours per person per month`],
+            ...plan.all.map(r => [r.label, r.heads, Math.round(r.hours)]),
+            ['Duration (months)', f1(plan.Dm)], [],
+            ['Monthly allocation (people)', ...Array.from({ length: plan.nM }, (_, m) => `Month ${m + 1}`)],
+            ...plan.all.map(r => [r.label, ...r.monthHeads]), ['Total people', ...plan.totalHeadsByMonth], ['Total hours', ...plan.totalHoursByMonth.map(Math.round)],
+            [], ['Phase', 'Start week', 'End week', 'Hours'],
             ...plan.phases.map(p => [p.label, f1(p.start + 1), f1(p.end), Math.round(p.hours)]),
         ];
         const blob = new Blob(['﻿' + lines.map(l => l.map(q).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -308,18 +353,19 @@ const EffortEstimate: React.FC = () => {
         manual: Object.fromEntries(Object.entries(calc.manual).map(([k, v]) => [k, Math.round(v)])),
         accelerated: Object.fromEntries(Object.entries(calc.accel).map(([k, v]) => [k, Math.round(v)])),
         pricing: { currency: 'USD', blendedRate: rate, contingencyPct: contingency, manual: Math.round(price(calc.manual.total)), accelerated: Math.round(price(calc.accel.total)) },
-        plan: { scenario: view, weeks: Math.round(plan.D * 10) / 10, heads: { manager: plan.mgr.heads, ...Object.fromEntries(plan.levels.map(l => [l.id, l.heads])) }, phases: plan.phases.map(p => ({ phase: p.label, startWeek: Math.round(p.start * 10) / 10, endWeek: Math.round(p.end * 10) / 10, hours: Math.round(p.hours) })) },
+        plan: { scenario: view, months: Math.round(plan.Dm * 10) / 10, hoursPerPersonPerMonth: hoursPerMonth, monthlyPeople: plan.totalHeadsByMonth, heads: { manager: plan.mgr.heads, ...Object.fromEntries(plan.levels.map(l => [l.id, l.heads])) }, phases: plan.phases.map(p => ({ phase: p.label, startWeek: Math.round(p.start * 10) / 10, endWeek: Math.round(p.end * 10) / 10, hours: Math.round(p.hours) })) },
     });
 
     // ── Render ──
     const tickStep = plan.D <= 16 ? 1 : plan.D <= 40 ? 4 : plan.D <= 80 ? 8 : 13;
     const ticks = Array.from({ length: Math.floor(plan.D / tickStep) + 1 }, (_, i) => i * tickStep);
-    const peakCurve = Math.max(...plan.curve, 0.0001);
+    const maxHeads = Math.max(1, ...plan.totalHeadsByMonth);
     const warnings: string[] = [];
-    if (plan.avg > 30) warnings.push(`This needs about ${f1(plan.avg)} full-time people on average — consider a longer duration.`);
-    if (mode === 'duration' && plan.D > 0 && plan.D < 4) warnings.push('A duration under 4 weeks is unlikely to be realistic for this effort.');
-    if (mode === 'team' && plan.D > 156) warnings.push('The resulting duration is over 3 years — add people or reduce scope.');
+    if (plan.fteTotal > 30) warnings.push(`This needs about ${f1(plan.fteTotal)} people working full time in parallel — consider a longer duration.`);
+    if (mode === 'duration' && plan.Dm > 0 && plan.Dm < 1) warnings.push('A duration under a month is unlikely to be realistic for this effort.');
+    if (mode === 'team' && plan.Dm > 36) warnings.push('The resulting duration is over 3 years — add people or reduce scope.');
     if (pyramid.lead + pyramid.senior + pyramid.junior === 0) warnings.push('Set a non-zero Lead / Senior / Junior mix.');
+    const monthLabel = (r: { startM: number; endM: number; hours: number }) => (r.hours > 0 ? `M${Math.floor(r.startM + 1e-9) + 1}–M${Math.max(1, Math.ceil(r.endM - 1e-9))}` : '—');
 
     return (
         <div className="max-w-6xl mx-auto space-y-4">
@@ -336,7 +382,7 @@ const EffortEstimate: React.FC = () => {
                         <div><p className="text-[11px] text-slate-400">Manual</p><p className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">{fmt(calc.manual.total)} h</p></div>
                         <div><p className="text-[11px] text-emerald-600 dark:text-emerald-400">With accelerators</p><p className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">{fmt(calc.accel.total)} h</p></div>
                         <div><p className="text-[11px] text-slate-400">Ballpark ({view === 'accel' ? 'accel.' : 'manual'})</p><p className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">{usd(price(shown.total))}</p></div>
-                        <div><p className="text-[11px] text-slate-400">Team / duration</p><p className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">{plan.heads} · {f1(plan.D / WEEKS_PER_MONTH)} mo</p></div>
+                        <div><p className="text-[11px] text-slate-400">Team / duration</p><p className="text-lg font-bold tabular-nums text-slate-900 dark:text-white">{plan.heads} · {f1(plan.Dm)} mo</p></div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden text-xs font-semibold" role="group" aria-label="Scenario">
@@ -537,27 +583,39 @@ const EffortEstimate: React.FC = () => {
                                     <span className="inline-flex items-center gap-2">
                                         <Num value={durValue} onChange={setDurValue} width="w-20" ariaLabel="Duration" />
                                         <select value={durUnit} onChange={e => setDurUnit(e.target.value as 'weeks' | 'months')} aria-label="Duration unit" className="text-sm px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100"><option value="weeks">weeks</option><option value="months">months</option></select>
-                                        <span>≈ {f1(durWeeks)} weeks</span>
+                                        <span>≈ {f1(durMonths)} months</span>
                                     </span>
                                 </div>
                             ) : (
                                 <div>
-                                    <p className="font-semibold mb-1 flex items-center gap-2">Team size <button onClick={useRecommendedTeam} className="text-indigo-500 hover:underline font-normal">start from the recommendation for {f1(durWeeks)} weeks</button></p>
+                                    <p className="font-semibold mb-1 flex items-center gap-2">Team size <button onClick={useRecommendedTeam} className="text-indigo-500 hover:underline font-normal">start from the recommendation for {f1(durMonths)} months</button></p>
                                     <span className="inline-flex flex-wrap items-center gap-3">
-                                        {([['mgr', 'Manager'], ['lead', 'Lead'], ['senior', 'Senior'], ['junior', 'Junior']] as const).map(([k, l]) =>
-                                            <span key={k} className="inline-flex items-center gap-1">{l}<Num value={team[k]} onChange={v => setTeam(t => ({ ...t, [k]: Math.floor(v) }))} width="w-14" ariaLabel={`${l} headcount`} /></span>)}
+                                        {ROLE_ROWS.map(r => <span key={r.id} className="inline-flex items-center gap-1">{r.id === 'mgr' ? 'Manager' : r.label}<Num value={team[r.id]} onChange={v => setTeam(t => ({ ...t, [r.id]: Math.floor(v) }))} width="w-14" ariaLabel={`${r.label} headcount`} /></span>)}
                                     </span>
                                 </div>
                             )}
                             <div>
-                                <p className="font-semibold mb-1">Productive hours per person</p>
-                                <span className="inline-flex items-center gap-2"><Num value={hoursPerWeek} onChange={setHoursPerWeek} suffix="h/week ×" width="w-14" ariaLabel="Hours per week" /><Num value={utilPct} onChange={v => setUtilPct(Math.min(100, v))} suffix="% = " width="w-14" ariaLabel="Utilisation percent" /><b className="text-slate-700 dark:text-slate-200">{f1(prodHours)} h</b></span>
+                                <p className="font-semibold mb-1">Hours per person per month</p>
+                                <Num value={hoursPerMonth} onChange={setHoursPerMonth} suffix="h" width="w-20" ariaLabel="Hours per person per month" />
                             </div>
                             <div>
                                 <p className="font-semibold mb-1">Delivery mix (Lead / Senior / Junior)</p>
                                 <span className="inline-flex items-center gap-2">
                                     {LEVELS.map(l => <Num key={l.id} value={pyramid[l.id]} onChange={v => setPyramid(p => ({ ...p, [l.id]: v }))} suffix="%" width="w-14" prefix={l.label} ariaLabel={`${l.label} percent`} />)}
                                 </span>
+                            </div>
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                            <p className="font-semibold mb-1">When each role is on the project <span className="font-normal text-slate-400">(% of the duration: joins at – leaves at)</span></p>
+                            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                                {ROLE_ROWS.map(r => (
+                                    <span key={r.id} className="inline-flex items-center gap-1">
+                                        <span className={`inline-block w-2.5 h-2.5 rounded-sm ${r.color}`} />{r.id === 'mgr' ? 'Manager' : r.label}
+                                        <Num value={windows[r.id].start} onChange={v => setWindows(w => ({ ...w, [r.id]: { ...w[r.id], start: Math.min(v, w[r.id].end - 1) } }))} width="w-14" ariaLabel={`${r.label} joins at percent`} suffix="–" />
+                                        <Num value={windows[r.id].end} onChange={v => setWindows(w => ({ ...w, [r.id]: { ...w[r.id], end: Math.min(100, Math.max(v, w[r.id].start + 1)) } }))} width="w-14" ariaLabel={`${r.label} leaves at percent`} suffix="%" />
+                                    </span>
+                                ))}
+                                <button onClick={() => setWindows(DEFAULT_WINDOWS)} className="text-indigo-500 hover:underline">Reset</button>
                             </div>
                         </div>
                         {pyramid.lead + pyramid.senior + pyramid.junior !== 100 && <p className="text-xs text-amber-600 dark:text-amber-400">The mix adds up to {pyramid.lead + pyramid.senior + pyramid.junior}% — scaled to 100%.</p>}
@@ -567,30 +625,78 @@ const EffortEstimate: React.FC = () => {
                     <div className={`${card} space-y-3`}>
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Resource mix</p>
-                            <p className="text-xs text-slate-400">{plan.heads} people · {f1(plan.D)} weeks (≈ {f1(plan.D / WEEKS_PER_MONTH)} months) · average {f1(plan.avg + plan.mgr.fte)} FTE, peak {f1(plan.peak + plan.mgr.fte)} FTE</p>
+                            <p className="text-xs text-slate-400">{plan.heads} people in total · {f1(plan.Dm)} months · peak {plan.peakHeads} on the project at once · {hoursPerMonth} h per person per month</p>
                         </div>
                         <div className="overflow-x-auto">
                             <table className="w-full text-sm">
                                 <thead><tr className="text-xs text-slate-500 dark:text-slate-400 text-right border-b border-slate-200 dark:border-slate-700">
-                                    <th className="py-1.5 pr-3 text-left font-semibold">Role</th><th className="py-1.5 px-2 font-semibold">People</th><th className="py-1.5 px-2 font-semibold">Avg. load</th>
+                                    <th className="py-1.5 pr-3 text-left font-semibold">Role</th><th className="py-1.5 px-2 font-semibold">People</th><th className="py-1.5 px-2 font-semibold">On project</th><th className="py-1.5 px-2 font-semibold">Avg. load</th>
                                     <th className="py-1.5 px-2 font-semibold">BA h</th><th className="py-1.5 px-2 font-semibold">Build h</th><th className="py-1.5 px-2 font-semibold">QA h</th><th className="py-1.5 px-2 font-semibold">Total h</th>
                                 </tr></thead>
                                 <tbody className="tabular-nums text-right text-slate-700 dark:text-slate-200">
-                                    <tr className="border-b border-slate-100 dark:border-slate-700/60">
-                                        <td className="py-1.5 pr-3 text-left">Manager (PMO)</td><td className="py-1.5 px-2 font-semibold">{plan.mgr.heads}</td><td className="py-1.5 px-2">{plan.mgr.heads ? `${Math.round((plan.mgr.fte / plan.mgr.heads) * 100)}%` : '—'}</td>
-                                        <td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">{fmt(plan.mgr.hours)}</td>
-                                    </tr>
-                                    {plan.levels.map(l => (
-                                        <tr key={l.id} className="border-b border-slate-100 dark:border-slate-700/60">
-                                            <td className="py-1.5 pr-3 text-left">{l.label} <span className="text-[10px] text-slate-400">{Math.round(l.share * 100)}%</span></td><td className="py-1.5 px-2 font-semibold">{l.heads}</td><td className="py-1.5 px-2">{l.heads ? `${Math.round(l.util * 100)}%` : '—'}</td>
-                                            <td className="py-1.5 px-2">{fmt(l.hours.ba)}</td><td className="py-1.5 px-2">{fmt(l.hours.build)}</td><td className="py-1.5 px-2">{fmt(l.hours.qa)}</td><td className="py-1.5 px-2">{fmt(l.hours.total)}</td>
+                                    {plan.all.map(r => (
+                                        <tr key={r.id} className="border-b border-slate-100 dark:border-slate-700/60">
+                                            <td className="py-1.5 pr-3 text-left"><span className={`inline-block w-2.5 h-2.5 rounded-sm mr-2 ${r.color}`} />{r.label}{r.id !== 'mgr' && <span className="text-[10px] text-slate-400"> {Math.round(r.share * 100)}%</span>}</td>
+                                            <td className="py-1.5 px-2 font-semibold">{r.heads}</td><td className="py-1.5 px-2">{monthLabel(r)}</td><td className="py-1.5 px-2">{r.heads ? `${Math.round(r.util * 100)}%` : '—'}</td>
+                                            {r.id === 'mgr'
+                                                ? <><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td></>
+                                                : <><td className="py-1.5 px-2">{fmt(r.hoursByRole.ba)}</td><td className="py-1.5 px-2">{fmt(r.hoursByRole.build)}</td><td className="py-1.5 px-2">{fmt(r.hoursByRole.qa)}</td></>}
+                                            <td className="py-1.5 px-2">{fmt(r.hours)}</td>
                                         </tr>
                                     ))}
-                                    <tr className="font-semibold text-slate-800 dark:text-slate-100"><td className="py-1.5 pr-3 text-left">Total</td><td className="py-1.5 px-2">{plan.heads}</td><td /><td className="py-1.5 px-2">{fmt(shown.ba)}</td><td className="py-1.5 px-2">{fmt(shown.build)}</td><td className="py-1.5 px-2">{fmt(shown.qa)}</td><td className="py-1.5 px-2">{fmt(shown.total)}</td></tr>
+                                    <tr className="font-semibold text-slate-800 dark:text-slate-100"><td className="py-1.5 pr-3 text-left">Total</td><td className="py-1.5 px-2">{plan.heads}</td><td /><td /><td className="py-1.5 px-2">{fmt(shown.ba)}</td><td className="py-1.5 px-2">{fmt(shown.build)}</td><td className="py-1.5 px-2">{fmt(shown.qa)}</td><td className="py-1.5 px-2">{fmt(shown.total)}</td></tr>
                                 </tbody>
                             </table>
                         </div>
-                        <p className="text-xs text-slate-400">People are sized for the peak load (when phases overlap), so average load is below 100%. Each level takes its share of BA, Build and QA hours. In “team” mode the duration is set by the most constrained level.</p>
+                        <p className="text-xs text-slate-400">People = role hours ÷ (months on the project × {hoursPerMonth} h), rounded up. Avg. load is how full those people are while on the project. In “team” mode the duration is set by the most constrained role.</p>
+                    </div>
+
+                    <div className={`${card} space-y-3`}>
+                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Month-wise resource allocation</p>
+                        {plan.nM > 0 ? (
+                            <>
+                                <div className="overflow-x-auto">
+                                    <table className="text-sm min-w-full">
+                                        <thead><tr className="text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                                            <th className="py-1.5 pr-3 text-left font-semibold sticky left-0 bg-white dark:bg-slate-800">Role</th>
+                                            {Array.from({ length: plan.nM }, (_, m) => <th key={m} className="py-1.5 px-2 text-center font-semibold whitespace-nowrap">Month {m + 1}</th>)}
+                                        </tr></thead>
+                                        <tbody className="tabular-nums text-center text-slate-700 dark:text-slate-200">
+                                            {plan.all.map(r => (
+                                                <tr key={r.id} className="border-b border-slate-100 dark:border-slate-700/60">
+                                                    <td className="py-1.5 pr-3 text-left whitespace-nowrap sticky left-0 bg-white dark:bg-slate-800"><span className={`inline-block w-2.5 h-2.5 rounded-sm mr-2 ${r.color}`} />{r.label}</td>
+                                                    {r.monthHeads.map((h, m) => (
+                                                        <td key={m} className="py-1 px-2" title={h ? `${r.label}: ${h} people, ${fmt(r.monthHours[m])} h in month ${m + 1}` : `${r.label}: not on the project`}>
+                                                            {h ? <><span className={`inline-block min-w-[1.75rem] rounded px-1.5 py-0.5 font-bold text-white ${r.color}`}>{h}</span><div className="text-[10px] text-slate-400">{fmt(r.monthHours[m])} h</div></> : <span className="text-slate-300 dark:text-slate-600">–</span>}
+                                                        </td>
+                                                    ))}
+                                                </tr>
+                                            ))}
+                                            <tr className="font-semibold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-700/60">
+                                                <td className="py-1.5 pr-3 text-left sticky left-0 bg-white dark:bg-slate-800">Total people</td>{plan.totalHeadsByMonth.map((h, m) => <td key={m} className="py-1.5 px-2">{h}</td>)}
+                                            </tr>
+                                            <tr className="text-slate-600 dark:text-slate-300">
+                                                <td className="py-1.5 pr-3 text-left sticky left-0 bg-white dark:bg-slate-800">Hours</td>{plan.totalHoursByMonth.map((h, m) => <td key={m} className="py-1.5 px-2">{fmt(h)}</td>)}
+                                            </tr>
+                                            <tr className="text-slate-500 dark:text-slate-400">
+                                                <td className="py-1.5 pr-3 text-left sticky left-0 bg-white dark:bg-slate-800">Load</td>{plan.totalHeadsByMonth.map((h, m) => <td key={m} className="py-1.5 px-2">{h ? `${Math.round((plan.totalHoursByMonth[m] / (h * hoursPerMonth)) * 100)}%` : '–'}</td>)}
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div className="flex items-end gap-2 h-28 pt-2" aria-label="People on the project by month">
+                                    {plan.totalHeadsByMonth.map((tot, m) => (
+                                        <div key={m} className="flex-1 flex flex-col items-center justify-end h-full min-w-[18px]">
+                                            <div className="w-full max-w-[56px] flex flex-col-reverse rounded-t overflow-hidden" style={{ height: `${(tot / maxHeads) * 100}%` }} title={`Month ${m + 1}: ${tot} people`}>
+                                                {plan.all.map(r => r.monthHeads[m] ? <div key={r.id} className={r.color} style={{ height: `${(r.monthHeads[m] / tot) * 100}%` }} /> : null)}
+                                            </div>
+                                            <span className="text-[10px] text-slate-400 mt-1">M{m + 1}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                                <p className="text-xs text-slate-400">Hours are spread evenly across the months a role is on the project (partial first/last months carry proportionally fewer hours). Manager and Lead run throughout; Senior joins later and stays; Junior joins later still and rolls off early — change the join/leave points above.</p>
+                            </>
+                        ) : <p className="text-sm text-slate-400">Nothing to plan — tick some activities and set a duration or team.</p>}
                     </div>
 
                     <div className={`${card} space-y-3`}>
@@ -614,13 +720,7 @@ const EffortEstimate: React.FC = () => {
                                         </div>
                                     ))}
                                 </div>
-                                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 pt-2">People over time (delivery team, FTE)</p>
-                                <div className="flex items-end ml-44 mr-2 h-20 gap-px" aria-label="Team load by week">
-                                    {plan.curve.map((v, i) => (
-                                        <div key={i} className="flex-1 bg-indigo-400/80 dark:bg-indigo-500/70 rounded-t" style={{ height: `${(v / peakCurve) * 100}%` }} title={`~week ${Math.round(((i + 0.5) * plan.D) / plan.curve.length) + 1}: ${f1(v)} FTE`} />
-                                    ))}
-                                </div>
-                                <p className="text-xs text-slate-400">Phase length follows its share of the effort, with each phase starting when the previous one is about three-quarters done (hypercare starts after release). This is a planning sketch — not a resourced schedule; calendar dates, holidays and dependencies are not modelled.</p>
+                                <p className="text-xs text-slate-400">Integration and Vendor testing have their own bars (shown when ticked on the Activities tab). Phase length follows its share of the effort, with each phase starting when the previous one is about three-quarters done (hypercare starts after release). A planning sketch — calendar dates, holidays and dependencies are not modelled.</p>
                             </>
                         ) : <p className="text-sm text-slate-400">Nothing to plot — tick some activities and set a duration or team.</p>}
                     </div>
@@ -689,8 +789,8 @@ const EffortEstimate: React.FC = () => {
                             <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Team &amp; timeline ({view === 'accel' ? 'with accelerators' : 'manual'})</p>
                             <ul className="text-sm text-slate-600 dark:text-slate-300 space-y-0.5">
                                 <li>{plan.heads} people: Manager {plan.mgr.heads}, Lead {plan.levels[0].heads}, Senior {plan.levels[1].heads}, Junior {plan.levels[2].heads}</li>
-                                <li>≈ {f1(plan.D)} weeks ({f1(plan.D / WEEKS_PER_MONTH)} months)</li>
-                                <li className="text-xs text-slate-400">Manual: {planManual.heads} people / {f1(planManual.D / WEEKS_PER_MONTH)} months · With accelerators: {planAccel.heads} people / {f1(planAccel.D / WEEKS_PER_MONTH)} months (same planning settings)</li>
+                                <li>≈ {f1(plan.Dm)} months ({f1(plan.D)} weeks)</li>
+                                <li className="text-xs text-slate-400">Manual: {planManual.heads} people / {f1(planManual.Dm)} months · With accelerators: {planAccel.heads} people / {f1(planAccel.Dm)} months (same planning settings)</li>
                             </ul>
                             <button onClick={() => setTab('Resources & Timeline')} className="text-xs text-indigo-500 hover:underline mt-1">Edit team &amp; timeline</button>
                         </div>

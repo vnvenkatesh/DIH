@@ -13,6 +13,7 @@ import { PDFDocument } from 'pdf-lib';
 import FileUploader from './FileUploader';
 import SaveToProjectButton from './SaveToProjectButton';
 import { PII_CATEGORIES, PiiCategoryId, findPii, maskValue } from '../services/piiDetectionService';
+import { AiTerm, detectPiiWithAI, currentProviderLabel } from '../services/piiAiService';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@5.4.624/build/pdf.worker.min.mjs';
 
@@ -23,7 +24,7 @@ const PAD = 1.5; // points of padding around each redaction box
 interface Rect { x: number; y: number; w: number; h: number }  // PDF points, origin top-left
 interface Seg { start: number; end: number; x: number; y: number; w: number; h: number }
 interface PageModel { text: string; segs: Seg[]; width: number; height: number }
-interface Finding { id: string; page: number; category: PiiCategoryId; text: string; rects: Rect[]; include: boolean }
+interface Finding { id: string; page: number; category: PiiCategoryId; text: string; rects: Rect[]; include: boolean; source: 'rule' | 'ai' }
 
 const CAT_LABEL = Object.fromEntries(PII_CATEGORIES.map(c => [c.id, c.label])) as Record<PiiCategoryId, string>;
 
@@ -88,9 +89,16 @@ const PiiRedactor: React.FC = () => {
     const [error, setError] = useState('');
     const [pageNum, setPageNum] = useState(1);
     const [busy, setBusy] = useState<string | null>(null);
+    const [aiEnabled, setAiEnabled] = useState(false);               // off by default: no AI call unless the user opts in
+    const aiScanId = useRef(0);                                      // lets us ignore results of a superseded/cancelled scan
+    const [aiTerms, setAiTerms] = useState<AiTerm[]>([]);
+    const [aiStatus, setAiStatus] = useState<{ state: 'idle' | 'running' | 'done' | 'error'; msg?: string }>({ state: 'idle' });
 
+    const aiEnabledRef = useRef(false);
     const pdfRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+
+    useEffect(() => { aiEnabledRef.current = aiEnabled; }, [aiEnabled]);
 
     const customTerms = useMemo(() => customInput.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean), [customInput]);
 
@@ -99,17 +107,17 @@ const PiiRedactor: React.FC = () => {
         if (!models) return [];
         const out: Finding[] = [];
         models.forEach((m, i) => {
-            for (const hit of findPii(m.text, enabled, customTerms)) {
+            for (const hit of findPii(m.text, enabled, customTerms, aiTerms)) {
                 const id = `${i}:${hit.start}`;
                 out.push({
                     id, page: i + 1, category: hit.category, text: hit.text,
                     rects: isPdf ? rectsFor(m, hit.start, hit.end) : [],
-                    include: !excluded.has(id),
+                    include: !excluded.has(id), source: hit.source,
                 });
             }
         });
         return out;
-    }, [models, enabled, customTerms, excluded, isPdf]);
+    }, [models, enabled, customTerms, aiTerms, excluded, isPdf]);
 
     const counts = useMemo(() => {
         const c: Partial<Record<PiiCategoryId, number>> = {};
@@ -123,6 +131,7 @@ const PiiRedactor: React.FC = () => {
     const handleFile = useCallback(async (f: File | null) => {
         if (!f) return;
         setFile(f); setModels(null); setError(''); setExcluded(new Set()); setPageNum(1); setLoading(true);
+        aiScanId.current++; setAiTerms([]); setAiStatus({ state: 'idle' });
         pdfRef.current?.destroy(); pdfRef.current = null;
         try {
             if (/\.pdf$/i.test(f.name)) {
@@ -132,10 +141,12 @@ const PiiRedactor: React.FC = () => {
                 const m = await buildPdfModels(pdf);
                 if (m.every(p => p.text.trim() === '')) setError('No selectable text found. Scanned/image-only PDFs need OCR first — this tool cannot detect PII in images.');
                 setModels(m);
+                if (aiEnabledRef.current) void runAiScan(m.map(p => p.text));
             } else {
                 setIsPdf(false);
                 const { value } = await mammoth.extractRawText({ arrayBuffer: await f.arrayBuffer() });
                 setModels([{ text: value, segs: [], width: 0, height: 0 }]);
+                if (aiEnabledRef.current) void runAiScan([value]);
             }
         } catch (e: any) {
             setError(e?.message ?? 'Could not read the file.');
@@ -162,6 +173,37 @@ const PiiRedactor: React.FC = () => {
         return () => { cancelled = true; task?.cancel(); };
     }, [isPdf, models, pageNum]);
 
+    // Runs the AI scan over the given page texts. Safe to call repeatedly: only the latest scan's result is applied.
+    async function runAiScan(pageTexts: string[]) {
+        const id = ++aiScanId.current;
+        setAiStatus({ state: 'running', msg: 'Scanning with AI…' });
+        try {
+            const terms = await detectPiiWithAI(pageTexts, (d, t) => {
+                if (id === aiScanId.current) setAiStatus({ state: 'running', msg: `Scanning with AI… ${d}/${t}` });
+            });
+            if (id !== aiScanId.current) return;
+            setAiTerms(terms);
+            setEnabled(prev => new Set([...prev, 'name', 'address', 'dob', 'idDoc', 'other'] as PiiCategoryId[]));
+            setAiStatus({ state: 'done', msg: terms.length ? `AI identified ${terms.length} distinct item${terms.length !== 1 ? 's' : ''}.` : 'AI found nothing additional.' });
+        } catch (e: any) {
+            if (id === aiScanId.current) setAiStatus({ state: 'error', msg: e?.message ?? 'AI scan failed' });
+        }
+    }
+
+    const handleAiToggle = (on: boolean) => {
+        if (on) {
+            const provider = currentProviderLabel();
+            if (!window.confirm(`AI detection sends the text of your document (not the file) to your selected AI provider (${provider}) to find names, addresses and other sensitive details.\n\nOnly turn this on if you are permitted to share this content with that provider.`)) return;
+            setAiEnabled(true);
+            if (models) void runAiScan(models.map(m => m.text));
+        } else {
+            setAiEnabled(false);
+            aiScanId.current++;          // cancel/ignore any scan in flight
+            setAiTerms([]);              // remove AI findings; rule-based results remain
+            setAiStatus({ state: 'idle' });
+        }
+    };
+
     const toggleCategory = (id: PiiCategoryId) => setEnabled(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
     const toggleFinding = (id: string) => setExcluded(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
     const setCategoryInclusion = (cat: PiiCategoryId, on: boolean) => setExcluded(prev => {
@@ -171,16 +213,17 @@ const PiiRedactor: React.FC = () => {
     });
 
     // ── Outputs ──────────────────────────────────────────────────────────────
+    const charCount = models?.reduce((n, m) => n + m.text.length, 0) ?? 0;
     const baseName = file?.name.replace(/\.(pdf|docx)$/i, '') ?? 'document';
 
     const reportRows = () => findings.map(f => ({
-        category: CAT_LABEL[f.category], page: isPdf ? f.page : '', value: maskValue(f.text), redacted: f.include ? 'Yes' : 'No',
+        category: CAT_LABEL[f.category], page: isPdf ? f.page : '', value: maskValue(f.text), redacted: f.include ? 'Yes' : 'No', source: f.source === 'ai' ? 'AI' : 'Rule',
     }));
 
     const downloadReport = () => {
         const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-        const csv = [['Category', 'Page', 'Value (masked)', 'Redacted'].map(esc).join(','),
-            ...reportRows().map(r => [r.category, r.page, r.value, r.redacted].map(esc).join(','))].join('\r\n');
+        const csv = [['Category', 'Page', 'Value (masked)', 'Redacted', 'Found by'].map(esc).join(','),
+            ...reportRows().map(r => [r.category, r.page, r.value, r.redacted, r.source].map(esc).join(','))].join('\r\n');
         download(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `${baseName}-pii-report.csv`);
     };
 
@@ -245,7 +288,7 @@ const PiiRedactor: React.FC = () => {
                 <div>
                     <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">PII Detector &amp; Redactor</h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                        Find personal and sensitive data in a PDF or DOCX and produce a redacted PDF. Runs entirely in your browser — the document is never uploaded and no AI is used.
+                        Find personal and sensitive data in a PDF or DOCX and produce a redacted PDF. Rule-based detection runs entirely in your browser. Turn on “Use AI detection” to also find names and addresses; only the document text is then sent to your selected AI provider.
                     </p>
                 </div>
 
@@ -284,7 +327,30 @@ const PiiRedactor: React.FC = () => {
                             className="w-full text-xs px-2 py-1.5 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100"
                         />
                     )}
-                    <p className="text-xs text-slate-400">Person names and free-form addresses can't be detected reliably without AI; use “Person name (labelled)” and Custom terms for known values, and review the preview before sharing.</p>
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                            type="button" role="switch" aria-checked={aiEnabled}
+                            onClick={() => handleAiToggle(!aiEnabled)}
+                            className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200"
+                        >
+                            <span className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${aiEnabled ? 'bg-violet-600' : 'bg-slate-300 dark:bg-slate-600'}`}>
+                                <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform ${aiEnabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                            </span>
+                            Use AI detection
+                        </button>
+                        {aiEnabled && models && (
+                            <button onClick={() => runAiScan(models.map(m => m.text))} disabled={aiStatus.state === 'running' || charCount === 0}
+                                className="text-xs font-semibold bg-violet-600 text-white hover:bg-violet-700 px-3 py-1 rounded-md disabled:opacity-50">
+                                {aiStatus.state === 'running' ? 'Scanning…' : 'Re-scan'}
+                            </button>
+                        )}
+                        <span className={`text-xs ${aiStatus.state === 'error' ? 'text-red-600 dark:text-red-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                            {aiEnabled
+                                ? (aiStatus.msg ?? `AI detection is on (${currentProviderLabel()}): document text is sent to the provider to find names, addresses and other sensitive details.`)
+                                : 'Off — rule-based detection only; nothing leaves your browser.'}
+                        </span>
+                    </div>
+                    {models && <p className="text-xs text-slate-400">Read {models.length} page{models.length !== 1 ? 's' : ''} · {charCount.toLocaleString()} characters of text. Rule-based detection needs recognisable patterns (labelled values, formatted numbers); use Scan with AI for names and addresses, and review the preview before sharing.</p>}
                 </div>
             </div>
 
@@ -346,6 +412,7 @@ const PiiRedactor: React.FC = () => {
                                                     <li key={f.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
                                                         <input type="checkbox" checked={f.include} onChange={() => toggleFinding(f.id)} aria-label={`Redact ${maskValue(f.text)}`} />
                                                         <button onClick={() => isPdf && setPageNum(f.page)} className="flex-1 min-w-0 text-left font-mono truncate text-slate-700 dark:text-slate-200" title={f.text}>{f.text}</button>
+                                                        {f.source === 'ai' && <span className="shrink-0 px-1 rounded bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300">AI</span>}
                                                         {isPdf && <span className="text-slate-400 shrink-0">p.{f.page}</span>}
                                                     </li>
                                                 ))}

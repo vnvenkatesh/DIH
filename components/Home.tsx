@@ -212,10 +212,10 @@ const accelerators = [
       </svg>
     ),
     name: 'PII Detector & Redactor',
-    tagline: 'Find & redact personal data · No AI',
+    tagline: 'Find & redact personal data · AI optional',
     description:
-      'Scan a PDF or DOCX for SSNs, payment cards, emails, phone numbers, dates of birth, account numbers and more. Review each finding on a page preview, then export a redacted PDF where the covered text is permanently removed.',
-    benefit: 'Share sample documents safely — processed entirely in your browser',
+      'Scan a PDF or DOCX for SSNs, payment cards, emails, phone numbers, dates of birth, account numbers and more; an optional AI scan also finds names and addresses. Review each finding on a page preview, then export a redacted PDF where the covered text is permanently removed.',
+    benefit: 'Share sample documents safely — rule-based scanning stays in your browser',
     accent: { bg: 'bg-rose-50 dark:bg-rose-900/20', icon: 'bg-rose-100 dark:bg-rose-800/60 text-rose-600 dark:text-rose-300', border: 'border-rose-100 dark:border-rose-800/50', tag: 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300' },
   },
 ];

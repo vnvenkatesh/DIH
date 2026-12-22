@@ -4,7 +4,7 @@
 // the character range so the component can map it back to PDF text-item rectangles.
 
 export type PiiCategoryId =
-    | 'ssn' | 'card' | 'iban' | 'email' | 'phone' | 'dob' | 'account' | 'idDoc' | 'ip' | 'address' | 'name' | 'custom';
+    | 'ssn' | 'card' | 'iban' | 'email' | 'phone' | 'dob' | 'account' | 'idDoc' | 'ip' | 'address' | 'name' | 'other' | 'custom';
 
 export interface PiiCategory {
     id: PiiCategoryId;
@@ -25,6 +25,7 @@ export const PII_CATEGORIES: PiiCategory[] = [
     { id: 'ip',      label: 'IP address',             hint: 'IPv4',                                                     defaultOn: true  },
     { id: 'address', label: 'Street address',         hint: 'Number + street name + street type',                       defaultOn: true  },
     { id: 'name',    label: 'Person name (labelled)', hint: 'Capitalised name after "Name:", "Insured", "Dear" — may over-match', defaultOn: false },
+    { id: 'other',   label: 'Other sensitive (AI)',   hint: 'Health, bank or other sensitive details found by the AI scan', defaultOn: true  },
     { id: 'custom',  label: 'Custom terms',           hint: 'Exact terms you add (case-insensitive)',                   defaultOn: true  },
 ];
 
@@ -33,9 +34,11 @@ export interface PiiMatch {
     start: number;   // offset in page text
     end: number;     // exclusive
     text: string;
+    source: 'rule' | 'ai';
 }
 
 type Range = { start: number; end: number };
+type RuleCategoryId = Exclude<PiiCategoryId, 'custom' | 'other'>;
 
 // ── Validators ────────────────────────────────────────────────────────────────
 
@@ -80,7 +83,7 @@ function groupRange(m: RegExpExecArray, group = 1): Range | null {
     return { start, end: start + g.length };
 }
 
-const FINDERS: Record<Exclude<PiiCategoryId, 'custom'>, (t: string) => Range[]> = {
+const FINDERS: Record<RuleCategoryId, (t: string) => Range[]> = {
     ssn: t => {
         const out: Range[] = [];
         for (const m of all(/(?<!\d)(?!000|666|9\d\d)\d{3}[- ](?!00)\d{2}[- ](?!0000)\d{4}(?!\d)/, t)) out.push({ start: m.index, end: m.index + m[0].length });
@@ -118,18 +121,23 @@ const FINDERS: Record<Exclude<PiiCategoryId, 'custom'>, (t: string) => Range[]> 
 };
 
 // Earlier = higher priority when two categories match overlapping text.
-const PRIORITY: Exclude<PiiCategoryId, 'custom'>[] = ['ssn', 'card', 'iban', 'email', 'account', 'idDoc', 'dob', 'phone', 'ip', 'address', 'name'];
+const PRIORITY: RuleCategoryId[] = ['ssn', 'card', 'iban', 'email', 'account', 'idDoc', 'dob', 'phone', 'ip', 'address', 'name'];
 
 function escapeRe(s: string): string { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
-export function findPii(text: string, enabled: Set<PiiCategoryId>, customTerms: string[]): PiiMatch[] {
+export function findPii(
+    text: string,
+    enabled: Set<PiiCategoryId>,
+    customTerms: string[],
+    aiTerms: { text: string; category: PiiCategoryId }[] = [],
+): PiiMatch[] {
     const taken: Range[] = [];
     const out: PiiMatch[] = [];
     const overlaps = (r: Range) => taken.some(t => r.start < t.end && r.end > t.start);
-    const add = (category: PiiCategoryId, r: Range) => {
+    const add = (category: PiiCategoryId, r: Range, source: 'rule' | 'ai' = 'rule') => {
         if (r.end <= r.start || overlaps(r)) return;
         taken.push(r);
-        out.push({ category, start: r.start, end: r.end, text: text.slice(r.start, r.end) });
+        out.push({ category, start: r.start, end: r.end, text: text.slice(r.start, r.end), source });
     };
 
     if (enabled.has('custom')) {
@@ -140,6 +148,27 @@ export function findPii(text: string, enabled: Set<PiiCategoryId>, customTerms: 
     for (const cat of PRIORITY) {
         if (!enabled.has(cat)) continue;
         for (const r of FINDERS[cat](text)) add(cat, r);
+    }
+    // AI-identified strings: located by exact (whitespace-tolerant, case-insensitive) search so every
+    // occurrence is covered. Rule-based matches above win on overlap.
+    const aiSorted = [...aiTerms].sort((a, b) => b.text.length - a.text.length);
+    for (const term of aiSorted) {
+        if (!enabled.has(term.category)) continue;
+        const pattern = term.text.trim().split(/\s+/).map(escapeRe).join('\\s+');
+        if (pattern.length < 2) continue;
+        for (const m of all(new RegExp(pattern, 'i'), text)) {
+            const r = { start: m.index, end: m.index + m[0].length };
+            // An AI match that fully contains rule matches (e.g. a whole address vs. just "12 Elm Road") replaces them.
+            for (let i = out.length - 1; i >= 0; i--) {
+                const o = out[i];
+                if (o.source === 'rule' && o.start >= r.start && o.end <= r.end && (o.end - o.start) < (r.end - r.start)) {
+                    out.splice(i, 1);
+                    const ti = taken.findIndex(t => t.start === o.start && t.end === o.end);
+                    if (ti >= 0) taken.splice(ti, 1);
+                }
+            }
+            add(term.category, r, 'ai');
+        }
     }
     return out.sort((a, b) => a.start - b.start);
 }

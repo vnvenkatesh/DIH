@@ -78,11 +78,11 @@ const ACCELERATOR_TOOLS: Tool[] = [
   'flow', 'fetchDoc',
   'cluster', 'pdfCompare', 'pdfVisualCompare', 'dataMappingGenerator',
   'businessRulesExtractor', 'testCaseGenerator', 'syntheticDataGenerator', 'pdfValidator',
-  'ghostDraftGenerator', 'layoutRecommendation', 'accessibilityScorer', 'templateAnalyser', 'xpathExtractor',
+  'ghostDraftGenerator', 'layoutRecommendation', 'accessibilityScorer', 'templateAnalyser', 'xpathExtractor', 'piiRedactor',
 ];
 
 // Tools that should NOT show the LLM warning banner
-const NO_LLM_TOOLS: Tool[] = ['home', 'projects', 'projectWorkspace', 'settings', 'help', 'apiDocs', 'base64Convert', 'piiRedactor', 'pdfStudio'];
+const NO_LLM_TOOLS: Tool[] = ['home', 'projects', 'projectWorkspace', 'settings', 'help', 'apiDocs', 'base64Convert', 'pdfStudio'];
 
 const App: React.FC = () => {
   const { user, logout, isLoading } = useAuth();

@@ -86,3 +86,8 @@ If MD + minimums + half-time Manager exceed the budget, PMO is flagged over budg
 - "Independent QA" is now called **E2E QA** everywhere in the UI and the Excel export (code ids such as `iqa` / `iqaPct` are unchanged).
 - The last month (`WRAP_MONTHS = 1`: production deployment + hypercare) is light: **Juniors and E2E QA have no hours in it**; only PMO, Leads and Seniors remain. Implemented in `win()` inside `buildPlan` by capping the window end of the `junior` and `iqa` groups at `nM − WRAP_MONTHS` (only when the plan is longer than that).
 - Side effect: with a shorter E2E QA window the same hours need slightly more people (e.g. 1000 forms: 5 → 6 E2E QA).
+
+## Assumptions tab
+
+- Sixth tab **Assumptions** lists what the estimate considers: scope and sizing, accelerators, E2E QA, team and staffing rules, PMO, timeline, pricing. Text is generated from the live inputs by `buildAssumptions()` in `components/effortEstimateAssumptions.ts`, so it updates as inputs change.
+- The same list is the fourth sheet of the Excel export (`XlData.assumptions`). When a rule changes in `EffortEstimate.tsx`, update the matching sentence in `effortEstimateAssumptions.ts`.

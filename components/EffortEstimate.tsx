@@ -17,6 +17,7 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import SaveToProjectButton from './SaveToProjectButton';
+import { buildAssumptions } from './effortEstimateAssumptions';
 
 // ── Types & defaults ─────────────────────────────────────────────────────────
 
@@ -420,7 +421,7 @@ const Section: React.FC<{ title: string; summary?: string; defaultOpen?: boolean
 );
 
 const card = 'bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm';
-const TABS = ['Scope', 'Activities', 'Estimate', 'Resources & Timeline', 'Summary'] as const;
+const TABS = ['Scope', 'Activities', 'Estimate', 'Resources & Timeline', 'Summary', 'Assumptions'] as const;
 type Tab = typeof TABS[number];
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -524,6 +525,12 @@ const EffortEstimate: React.FC = () => {
         const a = document.createElement('a'); a.href = url; a.download = 'effort-estimate.csv'; a.click(); URL.revokeObjectURL(url);
     };
 
+    const assumptions = buildAssumptions({
+        scenario: view === 'accel' ? 'with accelerators' : 'manual', forms: totalForms, formHours, iqaPct, rate, contingency, hoursPerMonth,
+        tiers: tiers.map(t => ({ label: t.label, hoursEach: t.hours, count: counts[t.id] ?? 0 })),
+        activities: calc.rows.map(r => ({ name: r.a.name, level: r.a.group, saving: r.a.saving, locked: !!r.a.locked, basis: r.a.unit ? `${r.a.unit.count} × ${r.a.unit.hoursEach} h` : `${r.a.pct}%` })),
+        mode, durMonths, planMonths: plan.Dm, ruleMonths: plan.Dnat, staff: staffCfg, windows, pmo: pmoCfg, wrapMonths: WRAP_MONTHS, weeksPerMonth: WEEKS_PER_MONTH, managerOn: plan.managerOn, hasArchitect: plan.pmo.arch > 0,
+    });
     const toXlPlan = (pl: typeof planAccel) => ({
         Dm: pl.Dm, D: pl.D, nM: pl.nM, heads: pl.heads, peakHeads: pl.peakHeads, pmo: pl.pmo, all: pl.all, totalHeadsByMonth: pl.totalHeadsByMonth, totalHoursByMonth: pl.totalHoursByMonth,
         phases: pl.phases.map(x => ({ label: x.label, hours: x.hours, start: x.start, end: x.end })),
@@ -534,7 +541,7 @@ const EffortEstimate: React.FC = () => {
         try {
             const { exportEffortExcel } = await import('./EffortEstimateExcel');
             await exportEffortExcel({
-                scenario: view === 'accel' ? 'with accelerators' : 'manual', forms: totalForms, formHours, iqaPct, rate, contingency, hoursPerMonth, weeksPerMonth: WEEKS_PER_MONTH,
+                assumptions, scenario: view === 'accel' ? 'with accelerators' : 'manual', forms: totalForms, formHours, iqaPct, rate, contingency, hoursPerMonth, weeksPerMonth: WEEKS_PER_MONTH,
                 tiers: tiers.map(t => ({ label: t.label, hoursEach: t.hours, count: counts[t.id] ?? 0 })),
                 activities: calc.rows.map(r => ({
                     name: r.a.name, level: r.a.group, saving: r.a.saving, manual: r.manual, accel: r.accel, roleManual: r.roleManual, roleAccel: r.roleAccel,
@@ -1004,6 +1011,23 @@ const EffortEstimate: React.FC = () => {
                                 <p className="text-xs text-slate-400">Integration and Vendor testing have their own bars (shown when ticked on the Activities tab). Phase length follows its share of the effort, with each phase starting when the previous one is about three-quarters done (hypercare starts after release). A planning sketch — calendar dates, holidays and dependencies are not modelled.</p>
                             </>
                         ) : <p className="text-sm text-slate-400">Nothing to plot — tick some activities and set a duration or team.</p>}
+                    </div>
+                </div>
+            )}
+
+            {/* ── Assumptions ── */}
+            {tab === 'Assumptions' && (
+                <div className="space-y-4">
+                    <p className="text-xs text-slate-400">What was considered for this estimate. It is built from the current inputs, so it updates as you change them, and it is included in the Excel export.</p>
+                    <div className="grid gap-4 lg:grid-cols-2">
+                        {assumptions.map(g => (
+                            <div key={g.title} className={card}>
+                                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">{g.title}</p>
+                                <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
+                                    {g.items.map((t, k) => <li key={k}>{t}</li>)}
+                                </ul>
+                            </div>
+                        ))}
                     </div>
                 </div>
             )}

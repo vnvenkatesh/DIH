@@ -13,7 +13,10 @@ export interface XlPlan {
     totalHeadsByMonth: number[]; totalHoursByMonth: number[];
     phases: { label: string; hours: number; start: number; end: number }[];
 }
+import type { AssumptionGroup } from './effortEstimateAssumptions';
+
 export interface XlData {
+    assumptions: AssumptionGroup[];
     scenario: 'with accelerators' | 'manual';
     forms: number; formHours: number; iqaPct: number; rate: number; contingency: number; hoursPerMonth: number;
     tiers: { label: string; hoursEach: number; count: number }[];
@@ -243,6 +246,23 @@ export async function exportEffortExcel(d: XlData): Promise<void> {
         }
     });
     label(rt, gt + p.phases.length + 3, 1, 'Phases overlap by about 25% and have durations proportional to their hours — a tentative plan, not a committed schedule.').font = { size: 9, italic: true, color: { argb: 'FF64748B' } };
+
+    // ═════════════════════════════ Assumptions ═════════════════════════════
+    const as = wb.addWorksheet('Assumptions', { properties: { tabColor: { argb: 'FF64748B' } } });
+    setup(as, [26, 6, 120]);
+    title(as, 1, 'Effort Estimate — Assumptions', 'What was considered for this estimate. Generated from the inputs used for this workbook.', 3);
+    let ar = 4;
+    d.assumptions.forEach(g => {
+        section(as, ar++, g.title, 3);
+        g.items.forEach((t, k) => {
+            const nc = as.getCell(ar, 2); nc.value = k + 1; nc.font = { size: 10, color: { argb: 'FF64748B' } }; nc.alignment = { horizontal: 'center', vertical: 'top' };
+            as.mergeCells(ar, 3, ar, 3);
+            const c = as.getCell(ar, 3); c.value = t; c.font = { size: 10 }; c.alignment = { wrapText: true, vertical: 'top' };
+            as.getRow(ar).height = Math.max(16, Math.ceil(t.length / 120) * 15);
+            ar++;
+        });
+        ar++;
+    });
 
     const buf = await wb.xlsx.writeBuffer();
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

@@ -15,7 +15,7 @@
 // Phases (incl. Integration and Vendor testing as their own bars) overlap 25 % with durations proportional to their hours: a tentative plan.
 // Price = total hours × blended rate × (1 + contingency).
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import SaveToProjectButton from './SaveToProjectButton';
 
 // ── Types & defaults ─────────────────────────────────────────────────────────
@@ -166,61 +166,41 @@ const DEFAULT_WINDOWS: Record<Group, Win> = {
     iqa: { start: 40, end: 100 },      // independent end-to-end QA joins once build is well under way
 };
 
-/** PMO assumptions: one Senior Manager throughout (hours/week grow with project size), a Manager once the team is bigger than a few people,
- *  MD oversight, an Architect on very large projects and a Delivery Lead on the biggest ones. */
-interface PmoCfg { smInit: number; smSteady: number; smInitMonths: number; smBase: number; smGrowth: number; smCap: number; pct: number; mdPerMonth: number; archAbove: number; archMin: number; archMax: number; mgrAfter: number; dleadPerWeek: number; stdMonths: number }
-const DEFAULT_PMO: PmoCfg = { smInit: 40, smSteady: 20, smInitMonths: 2, smBase: 2500, smGrowth: 1, smCap: 174, pct: 17.5, mdPerMonth: 4, archAbove: 10000, archMin: 20, archMax: 40, mgrAfter: 4, dleadPerWeek: 30, stdMonths: 6 };
+/** PMO assumptions. MD and Senior Manager are small shares of the delivery hours; the Manager is funded first from the PMO budget (pct % of BA + Build + QA);
+ *  the Architect (very large projects) and Delivery Lead (largest) are lifted with whatever the budget still has. */
+interface PmoCfg { smPct: number; smFront: number; mdPct: number; mdCap: number; pct: number; archAbove: number; archMin: number; archMax: number; mgrAfter: number; dleadPerWeek: number }
+const DEFAULT_PMO: PmoCfg = { smPct: 5, smFront: 2, mdPct: 1, mdCap: 5, pct: 17.5, archAbove: 10000, archMin: 20, archMax: 40, mgrAfter: 4, dleadPerWeek: 30 };
 const ramp = (x: number, a: number, b: number) => (b <= a ? (x >= b ? 1 : 0) : Math.min(1, Math.max(0, (x - a) / (b - a))));
 
-function pmoHours(delivery: number, Dm: number, c: PmoCfg, hpm: number, mgrMonths: number, dleadOn: boolean) {
-    const weeks = Dm * WEEKS_PER_MONTH;
-    // Senior Manager is costly, so kept low: a heavier start (smInit h/month for the first months) then a lower steady level, both in steps of 10 h/month.
-    // At the base size (≈100 forms) that is 40 then 20; hours grow with size as (size / base) ^ growth, capped at roughly full-time.
-    const scale = delivery > 0 ? Math.pow(delivery / Math.max(1, c.smBase), Math.max(0, c.smGrowth)) : 0;
-    const q = (x: number) => Math.min(Math.max(10, c.smCap), Math.max(10, Math.round(x / 10) * 10));
-    const baseInit = delivery > 0 ? q(c.smInit) : 0, baseSteady = delivery > 0 ? Math.min(baseInit, q(c.smSteady)) : 0;
-    const wantInit = delivery > 0 ? Math.max(baseInit, q(c.smInit * scale)) : 0;
-    const wantSteady = delivery > 0 ? Math.min(wantInit, Math.max(baseSteady, q(c.smSteady * scale))) : 0;
-    const smInitMonths = Math.max(0, Math.min(Math.round(c.smInitMonths), Math.floor(Dm + 1e-9)));
-    const archPerWeekWant = delivery > c.archAbove ? c.archMin + (c.archMax - c.archMin) * ramp(delivery, c.archAbove, c.archAbove * 2) : 0;
-    const md = delivery > 0 ? c.mdPerMonth * Dm : 0;
-    const halfH = hpm / 2;
-    // PMO budget = pct % of BA + Build + QA, spent in this order of priority:
-    //  1. MD (fixed) and the minimum for everyone else: Senior Manager at 10 h/month, Architect / Delivery Lead at 25 % of what the size rules ask;
-    //  2. the Manager (months with more than `mgrAfter` seniors + juniors): half-time at least, upgraded to full-time in the earliest months while there is room;
-    //  3. whatever is left lifts the Senior Manager (towards the 40 → 20 h/month base, growing with size), the Architect and the Delivery Lead together.
+/** Senior Manager hours by month: smPct % of the delivery hours, double weight in the first `front` months, in steps of 10 h (minimum 10). */
+function smProfile(total: number, n: number, front: number): number[] {
+    if (n <= 0 || total <= 0) return [];
+    const w = Array.from({ length: n }, (_, m) => (m < front ? 2 : 1)), sw = w.reduce((a, b) => a + b, 0);
+    return w.map(x => Math.max(10, Math.round((total * x) / sw / 10) * 10));
+}
+
+function pmoHours(delivery: number, Dn: number, c: PmoCfg, hpm: number, dleadOn: boolean, managerOn: boolean) {
+    const weeks = Dn * WEEKS_PER_MONTH;
+    const md = delivery > 0 ? Math.min((c.mdPct / 100) * delivery, c.mdCap * Dn) : 0;
+    const sm = smProfile((c.smPct / 100) * delivery, Dn, c.smFront).reduce((a, b) => a + b, 0);
+    const archPW = delivery > c.archAbove ? c.archMin + (c.archMax - c.archMin) * ramp(delivery, c.archAbove, c.archAbove * 2) : 0;
+    const archAsk = archPW * weeks, dlAsk = dleadOn ? c.dleadPerWeek * weeks : 0, ask = archAsk + dlAsk;
     const budget = (c.pct / 100) * delivery;
-    const SM_MIN = 10;
-    const withF = (f: number) => {
-        const lift = (want: number) => (delivery > 0 ? Math.max(SM_MIN, q(SM_MIN + (want - SM_MIN) * f)) : 0);
-        const smInit = lift(wantInit), smSteady = Math.min(smInit, lift(wantSteady));
-        const sm = smInit * smInitMonths + smSteady * Math.max(0, Dm - smInitMonths);
-        const fa = 0.25 + 0.75 * f;
-        const arch = archPerWeekWant * fa * weeks, dlead = dleadOn ? c.dleadPerWeek * fa * weeks : 0;
-        return { smInit, smSteady, sm, arch, dlead, archPerWeek: archPerWeekWant * fa, others: sm + arch + dlead };
-    };
-    const floor = withF(0);
-    const room0 = budget - (md + floor.others);
-    const q4 = hpm / 4;     // the Manager's smallest block (45 h when full-time is 180)
-    const manager = mgrMonths > 0 ? Math.min(hpm * mgrMonths, Math.max(0, Math.floor(room0 / q4) * q4)) : 0;
-    const avail = budget - md - manager;
-    let f = 1;
-    if (withF(1).others > avail) {
-        let lo = 0, hi = 1;
-        for (let i = 0; i < 28; i++) { const mid = (lo + hi) / 2; if (withF(mid).others <= avail) lo = mid; else hi = mid; }
-        f = lo;
-    }
-    const r = withF(f);
-    const total = r.sm + manager + md + r.arch + r.dlead;
-    const smPerWeek = weeks > 0 ? r.sm / weeks : 0;
-    return { smPerWeek, smInit: r.smInit, smSteady: r.smSteady, smInitMonths, archPerWeek: r.archPerWeek, sm: r.sm, manager, md, arch: r.arch, dlead: r.dlead, mgrMonths, budget, trimmed: f < 0.999, trimPct: Math.round(f * 100), over: total > budget + 1e-6, total };
+    // Manager first: from month 1 to the end, in 45 h blocks (a quarter of full-time), at least one block every month even if that goes over the budget.
+    const q4 = hpm / 4, N = managerOn ? Dn : 0;
+    const room0 = budget - md - sm - 0.25 * ask;
+    const manager = N > 0 ? Math.min(hpm * N, Math.max(q4 * N, Math.floor(room0 / q4) * q4)) : 0;
+    const f = ask > 0 ? Math.min(1, Math.max(0, (budget - md - sm - manager - 0.25 * ask) / (0.75 * ask))) : 1;
+    const arch = archAsk * (0.25 + 0.75 * f), dlead = dlAsk * (0.25 + 0.75 * f);
+    const total = sm + manager + md + arch + dlead;
+    return { sm, md, manager, arch, dlead, archPerWeek: archPW * (0.25 + 0.75 * f), mgrMonths: N, budget, trimmed: ask > 0 && f < 0.999, trimPct: Math.round(f * 100), over: total > budget + 1e-6, total };
 }
 
 /** Staffing rules. Size = delivery hours. Seniors per function grow with every doubling of size (a log scale, so growth is exponential in scope):
  *  Dev / QA seniors = 1 + floor(log2(size / base) / stepDevQa), BA seniors use a wider step. One combined Dev + QA lead for small projects, separate leads above
- *  `leadSplitAt`, and a BA Lead plus a Delivery Lead above `baLeadAt`. A junior role exists only when it carries at least `minJunior` hours. */
-interface StaffCfg { baseHours: number; stepDevQa: number; stepBa: number; leadSplitAt: number; baLeadAt: number; minJunior: number }
-const DEFAULT_STAFF: StaffCfg = { baseHours: 2500, stepDevQa: 1.6, stepBa: 3, leadSplitAt: 8000, baLeadAt: 16000, minJunior: 360 };
+ *  `leadSplitAt`, and a BA Lead plus a Delivery Lead above `baLeadAt`. Juniors are `jrPerSenior` per senior, and the duration is the number of months the team needs to finish the hours (minimum `minMonths`). */
+interface StaffCfg { baseHours: number; stepDevQa: number; stepBa: number; leadSplitAt: number; baLeadAt: number; jrPerSenior: number; minMonths: number }
+const DEFAULT_STAFF: StaffCfg = { baseHours: 2500, stepDevQa: 1.6, stepBa: 3, leadSplitAt: 8000, baLeadAt: 16000, jrPerSenior: 1, minMonths: 5 };
 
 function staffRules(H: number, c: StaffCfg) {
     const k = H > 0 ? Math.max(0, Math.log2(Math.max(H, 1e-9) / Math.max(1, c.baseHours))) : 0;
@@ -229,7 +209,7 @@ function staffRules(H: number, c: StaffCfg) {
     return { leadMode: (top ? 'top' : H >= c.leadSplitAt ? 'split' : 'combined') as 'combined' | 'split' | 'top', nDev: n(c.stepDevQa), nQa: n(c.stepDevQa), nBa: n(c.stepBa), dlead: top };
 }
 
-interface PlanOpts { mode: 'duration' | 'team'; durMonths: number; team: Record<RoleKey, number>; hoursPerMonth: number; pyramid: Record<Level, number>; windows: Record<Group, Win>; pmo: PmoCfg; staff: StaffCfg }
+interface PlanOpts { mode: 'auto' | 'duration'; durMonths: number; hoursPerMonth: number; pyramid: Record<Level, number>; windows: Record<Group, Win>; pmo: PmoCfg; staff: StaffCfg }
 interface PlacedPhase { id: PhaseId; label: string; color: string; hours: number; start: number; end: number }
 
 /** Lays phases out (durations proportional to hours, 25 % overlap, hypercare after release) scaled to `D` weeks. */
@@ -247,37 +227,24 @@ function schedule(phases: { id: PhaseId; label: string; color: string; hours: nu
     return phases.map((p, i) => ({ ...p, start: raw[i].s * k, end: raw[i].e * k }));
 }
 
-/** `t` = delivery totals (BA, Build, QA incl. independent QA) for the scenario; PMO hours are derived here from the duration. */
+/** `t` = delivery totals (BA, Build, QA incl. independent QA) for the scenario.
+ *  Team: leads and seniors by the size rules, juniors `jrPerSenior` per senior, everyone 180 h a month (`hpm`) while on the project. The hours are handed out
+ *  Leads first, then Seniors (stepping down from 180 to 90 h if the pool cannot pay for everyone), then Juniors take what is left. In "auto" mode the duration
+ *  is the months the team needs (minimum `minMonths`); in "duration" mode people scale up (seniors and juniors) to finish in the months given. */
 function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts) {
     const rk = view === 'accel' ? 'roleAccel' : 'roleManual';
     const phases = PHASES.map(p => ({
         ...p, hours: rows.filter(r => r.a.phase === p.id).reduce((n, r) => n + r[rk].ba + r[rk].build + r[rk].qa, 0) + (p.id === 'test' ? t.iqa : 0),
     })).filter(p => p.hours > 0.01);
-    const psum = o.pyramid.lead + o.pyramid.senior + o.pyramid.junior || 1;
-    const share: Record<Level, number> = { lead: o.pyramid.lead / psum, senior: o.pyramid.senior / psum, junior: o.pyramid.junior / psum };
     const hpm = Math.max(1, o.hoursPerMonth);
-    const half = (x: number) => Math.max(0, Math.round(x * 2) / 2);
+    const unit = hpm / 2;
     const delivery = t.ba + t.build + t.qa;
     const F: Record<Fn, number> = { ba: t.ba, dev: t.build, qa: t.qa - t.iqa };   // function hours, independent QA excluded
+    const poolHours = F.ba + F.dev + F.qa;
+    const P = Math.round(poolHours / unit);                                         // units of 90 h to hand out
     const sr = staffRules(delivery, o.staff);
-
-    // Hours per delivery role, tagged by function. Level shares come from the pyramid; the rules decide which roles exist.
-    const H: Partial<Record<RoleKey, Record<Fn, number>>> = {};
-    const add = (id: RoleKey, fn: Fn, h: number) => { if (h <= 0) return; if (!H[id]) H[id] = { ba: 0, dev: 0, qa: 0 }; H[id]![fn] += h; };
-    const lv = (fn: Fn, L: Level) => F[fn] * share[L];
-    if (sr.leadMode === 'combined') { add('lead_dq', 'dev', lv('dev', 'lead')); add('lead_dq', 'qa', lv('qa', 'lead')); }
-    else { add('lead_dev', 'dev', lv('dev', 'lead')); add('lead_qa', 'qa', lv('qa', 'lead')); }
-    add(sr.leadMode === 'top' ? 'lead_ba' : 'sr_ba', 'ba', lv('ba', 'lead'));
-    (['ba', 'dev', 'qa'] as Fn[]).forEach(fn => {
-        const sid = `sr_${fn}` as RoleKey, jid = `jr_${fn}` as RoleKey;
-        add(sid, fn, lv(fn, 'senior'));
-        const jh = lv(fn, 'junior');
-        add(jh >= o.staff.minJunior ? jid : sid, fn, jh);    // too little junior work → absorbed by the senior
-    });
-    const ruleN: Partial<Record<RoleKey, number>> = { sr_dev: sr.nDev, sr_qa: sr.nQa, sr_ba: sr.nBa };
-    const hoursOf = (id: RoleKey) => (id === 'iqa' ? t.iqa : H[id] ? H[id]!.ba + H[id]!.dev + H[id]!.qa : 0);
     const defOf = (id: RoleKey) => ROLE_DEFS.find(d => d.id === id)!;
-    const dIds = ROLE_DEFS.filter(d => d.group !== 'pmo' && hoursOf(d.id) > 1e-9).map(d => d.id);
+    const FN_OF: Partial<Record<RoleKey, Fn[]>> = { lead_dq: ['dev', 'qa'], lead_dev: ['dev'], lead_qa: ['qa'], lead_ba: ['ba'], sr_dev: ['dev'], sr_qa: ['qa'], sr_ba: ['ba'], jr_dev: ['dev'], jr_qa: ['qa'], jr_ba: ['ba'], iqa: ['qa'] };
 
     // Joins/leaves snap to whole months so each month shows who is on the project.
     const win = (id: RoleKey, Dm: number) => {
@@ -288,112 +255,109 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
         return { startM, endM, winM: Math.max(1, endM - startM), nM };
     };
 
-    // Duration: as given, or (team mode) the fewest whole months in which every delivery role fits the headcount entered.
-    let Dm = o.durMonths;
-    if (o.mode === 'team') {
-        Dm = 0;
-        if (dIds.length) {
-            for (let n = 1; n <= 240; n++) {
-                Dm = n;
-                if (dIds.every(id => hoursOf(id) <= half(o.team[id] ?? 1) * hpm * win(id, n).winM + 1e-6)) break;
-            }
-        }
+    // People per role at scale s (s = 1 is the rule team; s > 1 when the duration is squeezed).
+    const largest = (n: number, weights: number[]) => {
+        const sw = weights.reduce((a, b) => a + b, 0) || 1, raw = weights.map(w => (n * w) / sw), out = raw.map(Math.floor);
+        let rest = n - out.reduce((a, b) => a + b, 0);
+        raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f).forEach(({ i }) => { if (rest > 0) { out[i]++; rest--; } });
+        return out;
+    };
+    const rolesFor = (s: number) => {
+        const heads: Partial<Record<RoleKey, number>> = {};
+        const leadIds: RoleKey[] = sr.leadMode === 'combined' ? ['lead_dq'] : sr.leadMode === 'split' ? ['lead_dev', 'lead_qa'] : ['lead_dev', 'lead_qa', 'lead_ba'];
+        leadIds.forEach(id => { if ((FN_OF[id] ?? []).some(fn => F[fn] > 0)) heads[id] = 1; });
+        const nRule: Record<Fn, number> = { dev: sr.nDev, qa: sr.nQa, ba: sr.nBa };
+        const fns = (['dev', 'qa', 'ba'] as Fn[]).filter(fn => F[fn] > 0);
+        let seniors = 0;
+        fns.forEach(fn => { const n = Math.ceil(nRule[fn] * s - 1e-9); heads[`sr_${fn}` as RoleKey] = n; seniors += n; });
+        const j = largest(Math.ceil(o.staff.jrPerSenior * seniors - 1e-9), fns.map(fn => F[fn]));
+        fns.forEach((fn, i) => { if (j[i] > 0) heads[`jr_${fn}` as RoleKey] = j[i]; });
+        return heads;
+    };
+    const capacity = (D: number, s: number) => { const h = rolesFor(s); return (Object.keys(h) as RoleKey[]).reduce((n, id) => n + (h[id] ?? 0) * 2 * win(id, D).winM, 0); };
+
+    // Duration: the months the rule team needs (never below minMonths) ...
+    const minM = Math.max(1, Math.round(o.staff.minMonths));
+    let Dnat = 0;
+    if (poolHours > 0) for (let n = minM; n <= 240; n++) { Dnat = n; if (capacity(n, 1) >= P) break; }
+    // ... or the months the user gives, with seniors and juniors scaled up to fit.
+    let Dm = Dnat, scale = 1;
+    if (o.mode === 'duration' && poolHours > 0 && o.durMonths > 0) {
+        Dm = o.durMonths;
+        while (scale < 40 && capacity(Dm, scale) < P) scale = Math.round((scale + 0.25) * 100) / 100;
     }
+
+    // Hand the hours out.
+    const allocate = (D: number, s: number) => {
+        const heads = rolesFor(s);
+        const nM = win('mgr', D).nM;
+        const ids = ROLE_DEFS.map(d => d.id).filter(id => (heads[id] ?? 0) > 0);
+        const units: Record<string, number[]> = {}, upp: Record<string, number> = {};
+        const pat = (U: number, h: number, u: number, w: { startM: number; endM: number }) => {
+            const arr = Array.from({ length: nM }, () => 0); let rem = U;
+            for (let m = w.startM; m < w.endM && rem > 0; m++) { arr[m] = Math.min(h * u, rem); rem -= arr[m]; }
+            return arr;
+        };
+        let left = P;
+        const grp = (g: Group) => ids.filter(id => defOf(id).group === g);
+        grp('lead').forEach(id => { const w = win(id, D), U = Math.min(2 * w.winM, left); left -= U; units[id] = pat(U, 1, 2, w); upp[id] = 2; });
+        const sd = grp('senior').reduce((n, id) => n + (heads[id] ?? 0) * 2 * win(id, D).winM, 0);
+        const su = left >= sd ? 2 : 1;                                   // step seniors down from 180 to 90 when the pool is short
+        grp('senior').forEach(id => { const w = win(id, D), h = heads[id] ?? 0, U = Math.min(h * su * w.winM, left); left -= U; units[id] = pat(U, h, su, w); upp[id] = su; });
+        const jr = grp('junior'), jd = jr.map(id => (heads[id] ?? 0) * 2 * win(id, D).winM), jt = Math.min(jd.reduce((a, b) => a + b, 0), left);
+        const ju = jd.some(x => x > 0) ? largest(jt, jd) : jr.map(() => 0);
+        jr.forEach((id, i) => { const w = win(id, D); units[id] = pat(Math.min(ju[i], jd[i]), heads[id] ?? 0, 2, w); upp[id] = 2; });
+        left -= ju.reduce((a, b) => a + b, 0);
+        if (t.iqa > 0) { const w = win('iqa', D), U = Math.max(1, Math.round(t.iqa / unit)), h = Math.max(1, Math.ceil(U / (2 * w.winM))); units.iqa = pat(U, h, 2, w); upp.iqa = 2; ids.push('iqa'); heads.iqa = h; }
+        return { ids, units, upp, short: Math.max(0, left), nM, heads };
+    };
+    const plan = allocate(Dm, scale);
+    const nat = allocate(Dnat, 1);
+    const nM = plan.nM;
     const D = Dm * WEEKS_PER_MONTH;
     const placed = schedule(phases, D);
-    const nM = win('mgr', Dm).nM;
 
-    // Everyone works full-time (hpm, e.g. 180 h) or half-time (hpm / 2, e.g. 90 h) a month, so every Lead / Senior / Junior month is a whole number of
-    // half-time "units" of 90 h. The estimate's hours are the pool; they are handed out Leads first, then Seniors, then Juniors take what is left.
-    const unit = hpm / 2;
-    const allocUnits = (D: number) => {
-        const U: Partial<Record<RoleKey, number>> = {};
-        const lsj = dIds.filter(id => ['lead', 'senior', 'junior'].includes(defOf(id).group));
-        let left = Math.round(lsj.reduce((n, id) => n + hoursOf(id), 0) / unit);
-        (['lead', 'senior'] as Group[]).forEach(g => dIds.filter(id => defOf(id).group === g).forEach(id => {
-            const w = win(id, D);
-            const want = Math.max(Math.ceil(hoursOf(id) / unit - 1e-9), (g === 'senior' ? ruleN[id] ?? 1 : 1) * w.winM);   // present every month in its window
-            U[id] = Math.min(want, left); left -= U[id]!;
-        }));
-        const jr = dIds.filter(id => defOf(id).group === 'junior');
-        const wsum = jr.reduce((n, id) => n + hoursOf(id), 0) || 1;
-        const raw = jr.map(id => (left * hoursOf(id)) / wsum), base = raw.map(Math.floor);
-        let rest = left - base.reduce((a, b) => a + b, 0);
-        raw.map((r, i) => ({ i, f: r - Math.floor(r) })).sort((a, b) => b.f - a.f).forEach(({ i }) => { if (rest > 0) { base[i]++; rest--; } });
-        jr.forEach((id, i) => { U[id] = jr.length ? base[i] : 0; });
-        if (dIds.includes('iqa')) U.iqa = Math.max(1, Math.round(t.iqa / unit));
-        return U;
-    };
-    const spread = (u: number, startM: number, endM: number, n: number) => {
-        const w = Math.max(1, endM - startM), b = Math.floor(u / w), x = u % w;
-        return Array.from({ length: n }, (_, m) => (m >= startM && m < endM ? b + (m - startM < x ? 1 : 0) : 0));
-    };
-    const unitsFor = (D: number) => { const U = allocUnits(D); return Object.fromEntries(dIds.map(id => { const w = win(id, D); return [id, spread(U[id] ?? 0, w.startM, w.endM, w.nM)]; })) as Record<string, number[]>; };
-    const mkU = (id: RoleKey, units: number[]) => {
+    // Manager: wanted from month 1 whenever any month of the natural plan has `mgrAfter` or more seniors + juniors.
+    const srjAt = (a: ReturnType<typeof allocate>, m: number) => a.ids.filter(id => defOf(id).group === 'senior' || defOf(id).group === 'junior').reduce((n, id) => n + Math.ceil((a.units[id]?.[m] ?? 0) / a.upp[id]), 0);
+    const managerOn = delivery > 0 && Array.from({ length: nat.nM }, (_, m) => srjAt(nat, m)).some(n => n >= o.pmo.mgrAfter);
+    const pm = pmoHours(delivery, Dnat, o.pmo, hpm, sr.dlead && delivery > 0, managerOn);
+
+    const mk = (id: RoleKey, hours: number, profile?: number[]) => {
         const d = defOf(id);
-        const monthHours = units.map(u => u * unit), monthHeads = units.map(u => Math.ceil(u / 2)), monthCap = units.map(u => u / 2);
+        const monthHours = Array.from({ length: nM }, (_, m) => (profile ? (hours * (profile[m] ?? 0)) / (profile.reduce((a, b) => a + b, 0) || 1) : hours / Math.max(1, nM)));
+        const monthHeads = monthHours.map(h => (h > 0 ? 1 : 0));
+        const first = monthHours.findIndex(h => h > 0), last = nM - 1 - [...monthHours].reverse().findIndex(h => h > 0);
+        return { id, label: d.label, color: d.color, group: d.group, hours, fte: hours / Math.max(1, nM) / hpm, cap: hours > 0 ? 1 : 0, ft: hours > 0 ? 1 : 0, pt: 0, heads: hours > 0 ? 1 : 0, util: hours > 0 ? hours / Math.max(1, nM) / hpm : 0,
+            startM: Math.max(0, first), endM: first < 0 ? 0 : last + 1, monthHeads, monthHours, monthCap: monthHeads.map(h => h), hoursByRole: { ba: 0, build: 0, qa: 0 } };
+    };
+    const mkU = (id: RoleKey) => {
+        const d = defOf(id), units = plan.units[id], u = plan.upp[id];
+        const monthHours = units.map(x => x * unit), monthHeads = units.map(x => Math.ceil(x / u)), monthCap = units.map(x => x / 2);
         const hours = monthHours.reduce((a, b) => a + b, 0);
         const heads = Math.max(0, ...monthHeads), peak = Math.max(0, ...units);
-        const pt = peak % 2, ft = Math.floor(peak / 2);
-        const first = units.findIndex(u => u > 0), last = units.length - 1 - [...units].reverse().findIndex(u => u > 0);
-        const e = H[id], content = hoursOf(id);
-        const k = content > 0 ? hours / content : 0;
-        const hoursByRole = id === 'iqa' ? { ba: 0, build: 0, qa: hours } : e ? { ba: e.ba * k, build: e.dev * k, qa: e.qa * k } : { ba: 0, build: 0, qa: 0 };
+        const ft = u === 2 ? Math.floor(peak / 2) : 0, pt = u === 2 ? peak % 2 : peak;
+        const first = units.findIndex(x => x > 0), last = units.length - 1 - [...units].reverse().findIndex(x => x > 0);
+        const fns = FN_OF[id] ?? [], fw = fns.reduce((n, fn) => n + F[fn], 0) || 1;
+        const by = { ba: 0, build: 0, qa: 0 };
+        fns.forEach(fn => { by[fn === 'dev' ? 'build' : fn] += (hours * F[fn]) / fw; });
         const capSum = monthHeads.reduce((a, b) => a + b, 0) * hpm;
-        return { id, label: d.label, color: d.color, group: d.group, hours, fte: capSum > 0 ? hours / hpm / Math.max(1, units.filter(u => u > 0).length) : 0, cap: peak / 2, ft, pt, heads, util: capSum > 0 ? hours / capSum : 0, startM: Math.max(0, first), endM: first < 0 ? 0 : last + 1, monthHeads, monthHours, monthCap, hoursByRole };
+        return { id, label: d.label, color: d.color, group: d.group, hours, fte: hours / hpm / Math.max(1, units.filter(x => x > 0).length), cap: peak / 2, ft, pt, heads, util: capSum > 0 ? hours / capSum : 0,
+            startM: Math.max(0, first), endM: first < 0 ? 0 : last + 1, monthHeads, monthHours, monthCap, hoursByRole: by };
     };
-    const mk = (id: RoleKey, hours: number, sizing: (need: number) => { cap: number; heads: number }, profile?: number[]) => {
-        const d = defOf(id);
-        let { startM, endM } = win(id, Dm);
-        const winM = win(id, Dm).winM;
-        const need = hours / (winM * hpm);
-        const { cap, heads } = sizing(need);
-        const monthHeads: number[] = [], monthHours: number[] = [], monthCap: number[] = [];
-        const pw = profile ? Array.from({ length: nM }, (_, m) => (Math.min(m + 1, endM) - Math.max(m, startM) > 1e-6 ? (profile[m] ?? 0) : 0)) : null;
-        const psum = pw ? pw.reduce((a, b) => a + b, 0) || 1 : 1;
-        for (let m = 0; m < nM; m++) {
-            const overlap = Math.max(0, Math.min(m + 1, endM) - Math.max(m, startM));
-            const on = overlap > 1e-6 && hours > 0 && (!pw || pw[m] > 0);
-            monthHeads.push(on ? heads : 0);
-            monthCap.push(on ? cap : 0);
-            monthHours.push(pw ? (hours * pw[m]) / psum : hours * (overlap / winM));
-        }
-        if (pw && hours > 0) { const f = pw.findIndex(x => x > 0), l = pw.length - 1 - [...pw].reverse().findIndex(x => x > 0); if (f >= 0) { startM = f; endM = l + 1; } }
-        return { id, label: d.label, color: d.color, group: d.group, hours, fte: need, cap, ft: heads, pt: 0, heads, util: cap > 0 ? need / cap : 0, startM, endM, monthHeads, monthHours, monthCap, hoursByRole: { ba: 0, build: 0, qa: 0 } };
-    };
-    const unitsPlan = unitsFor(Dm);
-    const delivRows = dIds.map(id => mkU(id, unitsPlan[id]));
-    // PMO is sized for a standard duration, not the one chosen, so effort does not move with the duration.
-    const Dref = delivery > 0 ? Math.max(1, Math.round(o.pmo.stdMonths * Math.sqrt(delivery / Math.max(1, o.staff.baseHours)))) : 0;
-    // The Manager is needed from the first month in which more than `mgrAfter` seniors + juniors are wanted (by the work, at the standard duration,
-    // before any shortage of hours) and stays to the end.
-    const demandHeads = (id: RoleKey, D: number) => {
-        const need = hoursOf(id) / (win(id, D).winM * hpm);
-        return defOf(id).group === 'senior' ? Math.max(ruleN[id] ?? 1, Math.ceil(need - 1e-9)) : Math.max(1, Math.ceil(need - 1e-9));
-    };
-    const srjIds = dIds.filter(id => defOf(id).group === 'senior' || defOf(id).group === 'junior');
-    const firstActiveRef = () => {
-        for (let m = 0; m < Dref; m++) if (srjIds.reduce((n, id) => { const w = win(id, Dref); return n + (m >= w.startM && m < w.endM ? demandHeads(id, Dref) : 0); }, 0) > o.pmo.mgrAfter) return m;
-        return -1;
-    };
-    const fRef = delivery > 0 ? firstActiveRef() : -1;
-    const mgrMonthsRef = fRef >= 0 ? Dref - fRef : 0;
-    const pm = pmoHours(delivery, Dref, o.pmo, hpm, mgrMonthsRef, sr.dlead && delivery > 0);
-    const managerOn = pm.manager > 0;
-    // Manager hours come in 45 h blocks: every active month gets at least a block, the earliest months are upgraded to 90 and then 180 while hours remain.
-    const fPlan = managerOn ? Math.min(Math.max(0, nM - 1), Math.round((fRef / Math.max(1, Dref)) * nM)) : -1;
-    const nAct = fPlan >= 0 ? nM - fPlan : 0;
+    const delivRows = plan.ids.map(mkU).filter(r => r.hours > 0);
+
+    // Manager hours come in 45 h blocks: every month gets one, the earliest months are upgraded to 90 and then 180 while hours remain.
     const mgrLv = Array.from({ length: nM }, () => 0);
-    let kUnits = Math.round(pm.manager / (hpm / 4));
-    if (nAct > 0) {
-        const act = Array.from({ length: nAct }, (_, i) => fPlan + i);
-        for (const target of [1, 2, 4]) for (const m of act) { const add = target - mgrLv[m]; if (kUnits <= 0) break; if (add > 0 && kUnits >= add) { mgrLv[m] = target; kUnits -= add; } }
-        for (let i = 0; kUnits > 0; i++) { mgrLv[act[i % nAct]]++; kUnits--; }
+    let kUnits = Math.min(Math.round(pm.manager / (hpm / 4)), 4 * nM);      // one person: at most full-time every month
+    if (managerOn && nM > 0) {
+        for (const target of [1, 2, 4]) for (let m = 0; m < nM; m++) { const add = target - mgrLv[m]; if (add > 0 && kUnits >= add) { mgrLv[m] = target; kUnits -= add; } }
+        for (let i = 0; kUnits > 0; i++) { mgrLv[i % nM]++; kUnits--; }
     }
-    const one = (h: number) => () => ({ cap: h > 0 ? 1 : 0, heads: h > 0 ? 1 : 0 });
-    const pmoRows = [mk('mgr', pm.sm, one(pm.sm), Array.from({ length: nM }, (_, m) => (m < pm.smInitMonths ? pm.smInit : pm.smSteady)))];
-    if (managerOn && nAct > 0) pmoRows.push(mk('manager', pm.manager, one(pm.manager), mgrLv));
-    ([['md', pm.md], ['arch', pm.arch], ['dlead', pm.dlead]] as [RoleKey, number][]).forEach(([id, h]) => { if (h > 0) pmoRows.push(mk(id, h, one(h))); });
+    const smPlan = smProfile(pm.sm, nM, o.pmo.smFront).map(h => Math.min(hpm, h));       // one person: at most full-time every month
+    const smPlanH = smPlan.reduce((a, b) => a + b, 0), mgrPlanH = mgrLv.reduce((a, b) => a + b, 0) * (hpm / 4);
+    const pmoRows = [mk('mgr', smPlanH, smPlan)];
+    if (managerOn && mgrPlanH > 0) pmoRows.push(mk('manager', mgrPlanH, mgrLv));
+    ([['md', pm.md], ['arch', pm.arch], ['dlead', pm.dlead]] as [RoleKey, number][]).forEach(([id, h]) => { if (h > 0) pmoRows.push(mk(id, h)); });
     pmoRows.sort((a, b) => ROLE_DEFS.findIndex(d => d.id === a.id) - ROLE_DEFS.findIndex(d => d.id === b.id));
     const all = [...pmoRows, ...delivRows];
 
@@ -401,9 +365,9 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
     const totalHeadsByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHeads[m], 0));
     const totalHoursByMonth = Array.from({ length: nM }, (_, m) => all.reduce((n, r) => n + r.monthHours[m], 0));
     const byId = Object.fromEntries(all.map(r => [r.id, r])) as Partial<Record<RoleKey, (typeof all)[number]>>;
-    const mgrRow = byId.mgr!;
+    const mgrRow = byId.mgr ?? mk('mgr', 0);
     return {
-        Dm, D, Dref, phases: placed, all, byId, nM, totalHeadsByMonth, totalHoursByMonth, totalCapByMonth, hpm, pmo: pm, rules: sr, managerOn,
+        Dm, D, Dnat, scale, short: plan.short, phases: placed, all, byId, nM, totalHeadsByMonth, totalHoursByMonth, totalCapByMonth, hpm, pmo: { ...pm, sm: smPlanH, manager: mgrPlanH, total: smPlanH + mgrPlanH + pm.md + pm.arch + pm.dlead, over: smPlanH + mgrPlanH + pm.md + pm.arch + pm.dlead > pm.budget + 1e-6 }, rules: sr, managerOn,
         mgr: { fte: mgrRow.fte, heads: mgrRow.heads, hours: mgrRow.hours },
         heads: all.reduce((n, r) => n + r.heads, 0),
         fteTotal: all.reduce((n, r) => n + r.fte, 0),
@@ -428,6 +392,18 @@ const Num: React.FC<{ value: number; onChange: (v: number) => void; suffix?: str
     </span>
 );
 
+/** Collapsible group of related parameters; the summary shows the current outcome so a closed group still tells you something. */
+const Section: React.FC<{ title: string; summary?: string; defaultOpen?: boolean; nested?: boolean; children: React.ReactNode }> = ({ title, summary, defaultOpen, nested, children }) => (
+    <details open={defaultOpen} className={`group rounded-lg border ${nested ? 'border-slate-100 dark:border-slate-700/60 bg-slate-50/60 dark:bg-slate-900/20' : 'border-slate-200 dark:border-slate-700'}`}>
+        <summary className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 cursor-pointer select-none px-3 py-2 list-none [&::-webkit-details-marker]:hidden">
+            <span className="text-slate-400 text-xs transition-transform group-open:rotate-90">▶</span>
+            <span className={`${nested ? 'text-xs' : 'text-sm'} font-semibold text-slate-700 dark:text-slate-200`}>{title}</span>
+            {summary && <span className="text-xs text-slate-400 truncate">{summary}</span>}
+        </summary>
+        <div className="px-3 pb-3 pt-1">{children}</div>
+    </details>
+);
+
 const card = 'bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm';
 const TABS = ['Scope', 'Activities', 'Estimate', 'Resources & Timeline', 'Summary'] as const;
 type Tab = typeof TABS[number];
@@ -436,6 +412,8 @@ type Tab = typeof TABS[number];
 
 const EffortEstimate: React.FC = () => {
     const [tab, setTab] = useState<Tab>('Scope');
+    const scopeRef = useRef<HTMLDivElement>(null);
+    const toggleAll = (open: boolean) => scopeRef.current?.querySelectorAll('details').forEach(d => { d.open = open; });
     const [templateCount, setTemplateCount] = useState(100);
     const [mixMode, setMixMode] = useState<'default' | 'custom'>('default');
     const [customCounts, setCustomCounts] = useState<Record<string, number>>({ static: 0, simple: 60, medium: 20, complex: 15, super: 5 });
@@ -446,14 +424,12 @@ const EffortEstimate: React.FC = () => {
     const [view, setView] = useState<'accel' | 'manual'>('accel');
     const [expanded, setExpanded] = useState<string | null>(null);
     // resources & timeline
-    const [mode, setMode] = useState<'duration' | 'team'>('duration');
+    const [mode, setMode] = useState<'auto' | 'duration'>('auto');
     const [durValue, setDurValue] = useState(6);
     const [durUnit, setDurUnit] = useState<'weeks' | 'months'>('months');
     const [hoursPerMonth, setHoursPerMonth] = useState(180);
     const [pyramid, setPyramid] = useState<Record<Level, number>>({ lead: 10, senior: 30, junior: 60 });
     const [windows, setWindows] = useState<Record<Group, Win>>(DEFAULT_WINDOWS);
-    const [team, setTeam] = useState<Record<RoleKey, number>>(() => Object.fromEntries(ROLE_DEFS.map(d => [d.id, 1])) as Record<RoleKey, number>);
-    const [teamInit, setTeamInit] = useState(false);
     const [staffCfg, setStaffCfg] = useState<StaffCfg>(DEFAULT_STAFF);
     // pricing
     const [rate, setRate] = useState(80);
@@ -465,9 +441,9 @@ const EffortEstimate: React.FC = () => {
 
     const calc = useMemo(() => computeEstimate(acts, formHours, iqaPct), [acts, formHours, iqaPct]);
     const durMonths = durUnit === 'months' ? durValue : durValue / WEEKS_PER_MONTH;
-    const planOpts: PlanOpts = { mode, durMonths, team, hoursPerMonth, pyramid, windows, pmo: pmoCfg, staff: staffCfg };
-    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
-    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durMonths, team, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
+    const planOpts: PlanOpts = { mode, durMonths, hoursPerMonth, pyramid, windows, pmo: pmoCfg, staff: staffCfg };
+    const planAccel = useMemo(() => buildPlan(calc.rows, 'accel', calc.accel, planOpts), [calc, mode, durMonths, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
+    const planManual = useMemo(() => buildPlan(calc.rows, 'manual', calc.manual, planOpts), [calc, mode, durMonths, hoursPerMonth, pyramid, windows, pmoCfg, staffCfg]);
     const plan = view === 'accel' ? planAccel : planManual;
     // Totals including PMO (which comes from the timeline).
     const withPmo = (d: Totals, p: typeof planAccel): Totals => ({ ...d, pmo: p.pmo.total, total: d.ba + d.build + d.qa + p.pmo.total });
@@ -503,12 +479,6 @@ const EffortEstimate: React.FC = () => {
         setTemplateCount(tiers.reduce((n, t) => n + (next[t.id] ?? 0), 0));
     };
 
-    const useRecommendedTeam = () => {
-        const rec = buildPlan(calc.rows, view, view === 'accel' ? calc.accel : calc.manual, { ...planOpts, mode: 'duration' });
-        setTeam(Object.fromEntries(ROLE_DEFS.map(d => [d.id, Math.max(1, rec.byId[d.id]?.heads ?? 1)])) as Record<RoleKey, number>);
-        setTeamInit(true);
-        setMode('team');
-    };
     const setStaff = (k: keyof StaffCfg, v: number) => setStaffCfg(c => ({ ...c, [k]: v }));
     // What the rules give at different sizes (same hours-per-form as the current scope)
     const perForm = totalForms > 0 ? (shown.ba + shown.build + shown.qa) / totalForms : 0;
@@ -517,7 +487,7 @@ const EffortEstimate: React.FC = () => {
     const csv = () => {
         const q = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
         const lines: (string | number)[][] = [
-            ['Effort Estimate'], ['Templates', totalForms], ...tiers.map(t => [`${t.label} (${t.hours}h each)`, counts[t.id] ?? 0]), ['Independent QA % of Build', iqaPct], ['Senior Manager h/month (first months / steady)', `${plan.pmo.smInit} / ${plan.pmo.smSteady}`], ['MD h/month', pmoCfg.mdPerMonth], ['Architect h/week', f1(plan.pmo.archPerWeek)], [],
+            ['Effort Estimate'], ['Templates', totalForms], ...tiers.map(t => [`${t.label} (${t.hours}h each)`, counts[t.id] ?? 0]), ['Independent QA % of Build', iqaPct], ['Senior Manager h (total)', Math.round(plan.pmo.sm)], ['Manager h (total)', Math.round(plan.pmo.manager)], ['MD h (total)', Math.round(plan.pmo.md)], ['Architect h/week', f1(plan.pmo.archPerWeek)], [],
             ['Activity', 'Level', 'Manual hours', 'With accelerators', 'BA (manual)', 'Build (manual)', 'QA (manual)', 'BA (accel)', 'Build (accel)', 'QA (accel)'],
             ...calc.rows.map(r => [r.a.name + (r.a.unit ? ` (${r.a.unit.count} ${r.a.unit.label})` : ''), r.a.group === 'form' ? 'Per template' : 'Project', Math.round(r.manual), Math.round(r.accel), ...ROLES.map(x => Math.round(r.roleManual[x.id])), ...ROLES.map(x => Math.round(r.roleAccel[x.id]))]),
             [], ['Role', 'Manual hours', 'With accelerators'],
@@ -554,11 +524,13 @@ const EffortEstimate: React.FC = () => {
     const maxHeads = Math.max(1, ...plan.totalHeadsByMonth);
     const warnings: string[] = [];
     plan.all.filter(r => r.group === 'pmo' && r.util > 1.05).forEach(r => warnings.push(`${r.label} would be at ${Math.round(r.util * 100)}% load over this duration — lengthen it or reduce their weekly hours.`));
-    if (plan.pmo.trimmed) warnings.push(`To stay within the ${pmoCfg.pct}% PMO budget the Manager comes first; the Senior Manager (down to 10 h/month), Architect and Delivery Lead are lifted only ${plan.pmo.trimPct}% of the way from their minimum to what the size rules ask for.`);
-    if (plan.pmo.over) warnings.push(`PMO is ${fmt(plan.pmo.total)} h against a ${pmoCfg.pct}% budget of ${fmt(plan.pmo.budget)} h — raise the budget, or lower the Senior Manager growth / Architect hours on the Scope tab.`);
+    if (plan.pmo.trimmed) warnings.push(`To stay within the ${pmoCfg.pct}% PMO budget the Manager is funded first; the Architect and Delivery Lead are trimmed to ${plan.pmo.trimPct}% of the way from their minimum to what the size rules ask.`);
+    if (plan.pmo.over) warnings.push(`PMO is ${fmt(plan.pmo.total)} h against a ${pmoCfg.pct}% budget of ${fmt(plan.pmo.budget)} h — the Manager always has at least a 45 h block every month, so it can run over; raise the budget if you want it to fit.`);
     if (plan.fteTotal > 30) warnings.push(`This needs about ${f1(plan.fteTotal)} people working full time in parallel — consider a longer duration.`);
     if (mode === 'duration' && plan.Dm > 0 && plan.Dm < 1) warnings.push('A duration under a month is unlikely to be realistic for this effort.');
-    if (mode === 'team' && plan.Dm > 36) warnings.push('The resulting duration is over 3 years — add people or reduce scope.');
+    if (mode === 'auto' && plan.Dm > 36) warnings.push('The resulting duration is over 3 years — reduce scope or raise the number of juniors per senior.');
+    if (plan.short > 0) warnings.push(`The team cannot absorb ${fmt(plan.short * plan.hpm / 2)} h in ${f1(plan.Dm)} months even after scaling up — lengthen the duration.`);
+    if (mode === 'duration' && plan.scale > 1) warnings.push(`To finish in ${f1(plan.Dm)} months the Senior and Junior headcount is scaled up ×${f1(plan.scale)} (the rule team finishes in ${plan.Dnat} months).`);
     if (pyramid.lead + pyramid.senior + pyramid.junior === 0) warnings.push('Set a non-zero Lead / Senior / Junior mix.');
     const monthLabel = (r: { startM: number; endM: number; hours: number }) => (r.hours > 0 ? `M${Math.floor(r.startM + 1e-9) + 1}–M${Math.max(1, Math.ceil(r.endM - 1e-9))}` : '—');
 
@@ -598,9 +570,12 @@ const EffortEstimate: React.FC = () => {
 
             {/* ── Scope ── */}
             {tab === 'Scope' && (
-                <div className={`${card} space-y-5`}>
-                    <div>
-                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Complexity mix</p>
+                <div ref={scopeRef} className={`${card} space-y-3`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Parameters are grouped; each group's header shows its current result. Open only what you want to change.</p>
+                        <span className="text-xs"><button onClick={() => toggleAll(true)} className="text-indigo-500 hover:underline">Expand all</button> · <button onClick={() => toggleAll(false)} className="text-indigo-500 hover:underline">Collapse all</button></span>
+                    </div>
+                    <Section title="Forms &amp; complexity" summary={`${totalForms} forms · ${fmt(formHours)} h of form-level effort`} defaultOpen>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Change the number of forms in the header at any time; the mix follows it.</p>
                         <div className="flex flex-wrap gap-2 mt-2">
                             <button onClick={() => setMixMode('default')} className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${mixMode === 'default' ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300'}`}>Standard mix (0 static · 60 / 20 / 15 / 5 %)</button>
@@ -630,39 +605,44 @@ const EffortEstimate: React.FC = () => {
                             </table>
                         </div>
                         <p className="text-xs text-slate-400 mt-2">Tip: Cluster's complexity tiers can tell you the real mix — enter its counts under “I know the mix”.</p>
-                    </div>
-                    <div>
-                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Independent QA</p>
+                    </Section>
+                    <Section title="Independent QA" summary={`${iqaPct}% of Build · ${fmt(shown.iqa)} h`}>
                         <div className="mt-2 flex flex-wrap items-center gap-3"><Num value={iqaPct} onChange={setIqaPct} suffix="% of Build effort" width="w-20" ariaLabel="Independent QA percent of build" /><span className="text-xs text-slate-400">A separate team covering end-to-end testing, on top of the form-level QA. Currently {fmt(shown.iqa)} h.</span></div>
-                    </div>
-                    <div>
-                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">PMO <span className="font-normal text-slate-400">— sized for a standard duration, so changing the project duration does not change effort</span></p>
-                        <div className="mt-2 grid gap-2 text-xs text-slate-500 dark:text-slate-400">
-                            <div className="flex flex-wrap items-center gap-2">PMO budget: <Num value={pmoCfg.pct} onChange={v => setPmo('pct', v)} suffix="% of BA + Build + QA (typically 15–20)" width="w-16" ariaLabel="PMO budget percent" /><span className={plan.pmo.over ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}>→ budget {fmt(plan.pmo.budget)} h, planned {fmt(plan.pmo.total)} h ({f1(plan.pmo.budget > 0 ? (plan.pmo.total / (plan.pmo.budget / (pmoCfg.pct / 100))) * 100 : 0)}%){plan.pmo.over ? ' — over budget: the Senior Manager, MD, Architect and Delivery Lead alone use more than it leaves for the Manager' : ''}</span></div>
-                            <div className="flex flex-wrap items-center gap-2">Standard duration at 2,500 delivery hours: <Num value={pmoCfg.stdMonths} onChange={v => setPmo('stdMonths', v)} suffix="months (grows with the square root of size)" width="w-14" ariaLabel="Standard duration in months" /><span className="text-slate-400">→ {plan.Dref} months for this scope; PMO hours = weekly hours × that, whatever duration you plan</span></div>
-                            <div className="flex flex-wrap items-center gap-2">Senior Manager (one person, throughout; kept low — costly):
-                                <Num value={pmoCfg.smInit} onChange={v => setPmo('smInit', v)} suffix="h / month for the first" width="w-14" ariaLabel="Senior Manager initial hours per month" />
-                                <Num value={pmoCfg.smInitMonths} onChange={v => setPmo('smInitMonths', Math.floor(v))} suffix="months, then" width="w-12" ariaLabel="Senior Manager initial months" />
-                                <Num value={pmoCfg.smSteady} onChange={v => setPmo('smSteady', v)} suffix="h / month, at" width="w-14" ariaLabel="Senior Manager steady hours per month" />
-                                <Num value={pmoCfg.smBase} onChange={v => setPmo('smBase', v)} suffix="delivery hours (≈ 100 forms); grows with size ^" width="w-20" ariaLabel="Size at which the base Senior Manager hours apply" />
-                                <Num value={pmoCfg.smGrowth} onChange={v => setPmo('smGrowth', v)} suffix="(1 = in proportion, higher = faster), capped at" width="w-14" ariaLabel="Senior Manager growth exponent" />
-                                <Num value={pmoCfg.smCap} onChange={v => setPmo('smCap', v)} suffix="h / month" width="w-16" ariaLabel="Senior Manager monthly cap" />
-                                <span className="text-slate-400">→ now {plan.pmo.smInit} h / month for {plan.pmo.smInitMonths} months, then {plan.pmo.smSteady} h / month ({fmt(plan.pmo.sm)} h in total)</span>
+                    </Section>
+                    <Section title="PMO" summary={`${fmt(shown.pmo)} h · ${f1(shown.ba + shown.build + shown.qa > 0 ? (shown.pmo / (shown.ba + shown.build + shown.qa)) * 100 : 0)}% of delivery hours${plan.pmo.over ? ' · over budget' : ''}`}>
+                        <div className="space-y-2">
+                        <Section nested title="Budget" summary={`${pmoCfg.pct}% → ${fmt(plan.pmo.budget)} h budget, ${fmt(plan.pmo.total)} h planned`} defaultOpen>
+                        <div className="grid gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">PMO budget: <Num value={pmoCfg.pct} onChange={v => setPmo('pct', v)} suffix="% of BA + Build + QA (typically 15–20)" width="w-16" ariaLabel="PMO budget percent" /><span className={plan.pmo.over ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400'}>→ budget {fmt(plan.pmo.budget)} h, planned {fmt(plan.pmo.total)} h{plan.pmo.over ? ' — over budget (the Manager always keeps a block every month)' : ''}</span></div>
+                        </div>
+                        </Section>
+                        <Section nested title="Managing Director &amp; Senior Manager" summary={`MD ${fmt(plan.pmo.md)} h · Senior Manager ${fmt(plan.pmo.sm)} h`}>
+                        <div className="grid gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">Managing Director: <Num value={pmoCfg.mdPct} onChange={v => setPmo('mdPct', v)} suffix="% of the delivery hours, at most" width="w-14" ariaLabel="Managing Director percent" /><Num value={pmoCfg.mdCap} onChange={v => setPmo('mdCap', v)} suffix="h / month" width="w-14" ariaLabel="Managing Director monthly cap" /><span className="text-slate-400">→ {fmt(plan.pmo.md)} h</span></div>
+                            <div className="flex flex-wrap items-center gap-2">Senior Manager: <Num value={pmoCfg.smPct} onChange={v => setPmo('smPct', v)} suffix="% of the delivery hours, double weight in the first" width="w-14" ariaLabel="Senior Manager percent" /><Num value={pmoCfg.smFront} onChange={v => setPmo('smFront', Math.floor(v))} suffix="months (steps of 10 h, at least 10 h a month)" width="w-12" ariaLabel="Senior Manager front-loaded months" /><span className="text-slate-400">→ {fmt(plan.pmo.sm)} h{plan.byId.mgr ? ` (${plan.byId.mgr.monthHours.map(h => Math.round(h)).join(' / ')} h per month)` : ''}</span></div>
+                        </div>
+                        </Section>
+                        <Section nested title="Manager" summary={plan.managerOn ? `${fmt(plan.pmo.manager)} h, month 1 to the end` : 'not needed'}>
+                        <div className="grid gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">Manager, from month 1 to the end when any month has at least
+                                <Num value={pmoCfg.mgrAfter} onChange={v => setPmo('mgrAfter', Math.floor(v))} suffix="seniors + juniors: takes what the budget leaves in 45 h blocks, heaviest first" width="w-14" ariaLabel="Seniors plus juniors at which a Manager is added" />
+                                <span className="text-slate-400">→ {plan.managerOn && plan.byId.manager ? `${fmt(plan.pmo.manager)} h (${plan.byId.manager.monthHours.map(h => Math.round(h)).join(' / ')} h per month)` : 'not needed'}</span>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2">Managing Director: <Num value={pmoCfg.mdPerMonth} onChange={v => setPmo('mdPerMonth', v)} suffix="h / month" width="w-14" ariaLabel="Managing Director hours per month" /></div>
-                            <div className="flex flex-wrap items-center gap-2">Manager, in the months when more than
-                                <Num value={pmoCfg.mgrAfter} onChange={v => setPmo('mgrAfter', Math.floor(v))} suffix="seniors + juniors are on the project, until the end: the PMO budget funds it first, in 45 h blocks, heaviest in the earliest months" width="w-14" ariaLabel="Seniors plus juniors above which a Manager is added" />
-                                <span className="text-slate-400">→ {plan.managerOn ? `${fmt(plan.pmo.manager)} h from the first month the team passes the limit to the end (${plan.byId.manager ? plan.byId.manager.monthHours.map(h => Math.round(h)).filter(h => h > 0).join(' / ') : ''} h per month)` : 'not needed'}</span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">Delivery Lead, on the largest projects: <Num value={pmoCfg.dleadPerWeek} onChange={v => setPmo('dleadPerWeek', v)} suffix="h / week" width="w-14" ariaLabel="Delivery Lead hours per week" /><span className="text-slate-400">→ {plan.rules.dlead ? 'in the team' : `added above ${fmt(staffCfg.baLeadAt)} delivery hours`}</span></div>
+                        </div>
+                        </Section>
+                        <Section nested title="Architect &amp; Delivery Lead" summary={`Architect ${fmt(plan.pmo.arch)} h · Delivery Lead ${fmt(plan.pmo.dlead)} h`}>
+                        <div className="grid gap-2 text-xs text-slate-500 dark:text-slate-400">
+                            <div className="flex flex-wrap items-center gap-2">Delivery Lead, on the largest projects: <Num value={pmoCfg.dleadPerWeek} onChange={v => setPmo('dleadPerWeek', v)} suffix="h / week" width="w-14" ariaLabel="Delivery Lead hours per week" /><span className="text-slate-400">→ {plan.rules.dlead ? `${fmt(plan.pmo.dlead)} h` : `added above ${fmt(staffCfg.baLeadAt)} delivery hours`}</span></div>
                             <div className="flex flex-wrap items-center gap-2">Architect, only above
                                 <Num value={pmoCfg.archAbove} onChange={v => setPmo('archAbove', v)} suffix="delivery hours:" width="w-20" ariaLabel="Delivery hours above which an architect is added" />
                                 <Num value={pmoCfg.archMin} onChange={v => setPmo('archMin', v)} suffix="–" width="w-14" ariaLabel="Architect minimum hours per week" />
                                 <Num value={pmoCfg.archMax} onChange={v => setPmo('archMax', v)} suffix="h / week (reaches the top at twice that size)" width="w-14" ariaLabel="Architect maximum hours per week" />
-                                <span className="text-slate-400">→ {plan.pmo.archPerWeek > 0 ? `now ${f1(plan.pmo.archPerWeek)} h / week` : `not needed at ${fmt(shown.ba + shown.build + shown.qa)} h`}</span>
+                                <span className="text-slate-400">→ {plan.pmo.archPerWeek > 0 ? `${fmt(plan.pmo.arch)} h (${f1(plan.pmo.archPerWeek)} h / week)` : `not needed at ${fmt(shown.ba + shown.build + shown.qa)} h`}</span>
                             </div>
                         </div>
-                    </div>
+                        </Section>
+                        </div>
+                    </Section>
                     <div className="flex justify-end"><button onClick={() => setTab('Activities')} className="px-5 py-2 rounded-lg text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700">Next: activities →</button></div>
                 </div>
             )}
@@ -786,7 +766,7 @@ const EffortEstimate: React.FC = () => {
                                         <td className="py-1.5 px-2">{fmt(shown.ba)}</td><td className="py-1.5 px-2">{fmt(shown.build)}</td><td className="py-1.5 px-2">{fmt(shown.qa)}</td>
                                     </tr>
                                     <tr className="border-b border-slate-100 dark:border-slate-700/60 text-right tabular-nums text-slate-700 dark:text-slate-200">
-                                        <td className="py-1.5 pr-3 text-left">PMO — Senior Manager {fmt(plan.pmo.sm)} h{plan.pmo.manager > 0 ? ` + Manager ${fmt(plan.pmo.manager)} h` : ''} + MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? ` + Architect ${fmt(plan.pmo.arch)} h` : ''}{plan.pmo.dlead > 0 ? ` + Delivery Lead ${fmt(plan.pmo.dlead)} h` : ''} <span className="text-[10px] text-slate-400">sized for a {plan.Dref}-month standard duration</span></td>
+                                        <td className="py-1.5 pr-3 text-left">PMO — Senior Manager {fmt(plan.pmo.sm)} h{plan.pmo.manager > 0 ? ` + Manager ${fmt(plan.pmo.manager)} h` : ''} + MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? ` + Architect ${fmt(plan.pmo.arch)} h` : ''}{plan.pmo.dlead > 0 ? ` + Delivery Lead ${fmt(plan.pmo.dlead)} h` : ''} <span className="text-[10px] text-slate-400">spread over the {plan.Dm}-month plan</span></td>
                                         <td className="py-1.5 px-2">{fmt(tot.manual.pmo)}</td><td className="py-1.5 px-2">{fmt(tot.accel.pmo)}</td><td className="py-1.5 px-2" colSpan={3}>—</td>
                                     </tr>
                                     <tr className="text-right tabular-nums font-bold text-slate-900 dark:text-white">
@@ -807,8 +787,8 @@ const EffortEstimate: React.FC = () => {
                     <div className={`${card} space-y-4`}>
                         <div className="flex flex-wrap items-center justify-between gap-3">
                             <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden text-xs font-semibold" role="group" aria-label="Planning mode">
-                                <button onClick={() => setMode('duration')} className={`px-3 py-1.5 ${mode === 'duration' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the duration → people needed</button>
-                                <button onClick={() => (teamInit ? setMode('team') : useRecommendedTeam())} className={`px-3 py-1.5 ${mode === 'team' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the team → duration</button>
+                                <button onClick={() => setMode('auto')} className={`px-3 py-1.5 ${mode === 'auto' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>Auto — the rules set the team and the duration</button>
+                                <button onClick={() => setMode('duration')} className={`px-3 py-1.5 ${mode === 'duration' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>I set the duration — the team scales</button>
                             </div>
                             <p className="text-xs text-slate-400">Scenario: <b>{view === 'accel' ? 'with accelerators' : 'manual'}</b> ({fmt(shown.total)} h) — change it in the header.</p>
                         </div>
@@ -819,15 +799,13 @@ const EffortEstimate: React.FC = () => {
                                     <span className="inline-flex items-center gap-2">
                                         <Num value={durValue} onChange={setDurValue} width="w-20" ariaLabel="Duration" />
                                         <select value={durUnit} onChange={e => setDurUnit(e.target.value as 'weeks' | 'months')} aria-label="Duration unit" className="text-sm px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100"><option value="weeks">weeks</option><option value="months">months</option></select>
-                                        <span>≈ {f1(durMonths)} months</span>
+                                        <span>≈ {f1(durMonths)} months · the rule team would take {plan.Dnat}</span>
                                     </span>
                                 </div>
                             ) : (
                                 <div>
-                                    <p className="font-semibold mb-1 flex items-center gap-2">Team size in FTE (1 = full-time, 0.5 = half-time) <button onClick={useRecommendedTeam} className="text-indigo-500 hover:underline font-normal">start from the recommendation for {f1(durMonths)} months</button></p>
-                                    <span className="inline-flex flex-wrap items-center gap-3">
-                                        {plan.all.filter(r => r.group !== 'pmo').map(r => <span key={r.id} className="inline-flex items-center gap-1">{r.label}<Num value={team[r.id]} onChange={v => setTeam(t => ({ ...t, [r.id]: Math.floor(v) }))} width="w-14" ariaLabel={`${r.label} headcount`} /></span>)}
-                                    </span>
+                                    <p className="font-semibold mb-1">Duration (from the team and the hours)</p>
+                                    <span className="text-sm text-slate-700 dark:text-slate-200">{plan.Dm} months <span className="text-xs text-slate-400">(never below {staffCfg.minMonths})</span></span>
                                 </div>
                             )}
                             <div>
@@ -864,7 +842,8 @@ const EffortEstimate: React.FC = () => {
                                     <span className="inline-flex items-center gap-1">+1 Senior BA per <Num value={staffCfg.stepBa} onChange={v => setStaff('stepBa', v)} suffix="doublings" width="w-14" ariaLabel="Senior BA step" /></span>
                                     <span className="inline-flex items-center gap-1">Separate Dev / QA leads from <Num value={staffCfg.leadSplitAt} onChange={v => setStaff('leadSplitAt', v)} suffix="h" width="w-20" ariaLabel="Delivery hours where Dev and QA leads split" /></span>
                                     <span className="inline-flex items-center gap-1">BA Lead + Delivery Lead from <Num value={staffCfg.baLeadAt} onChange={v => setStaff('baLeadAt', v)} suffix="h" width="w-20" ariaLabel="Delivery hours where BA Lead and Delivery Lead are added" /></span>
-                                    <span className="inline-flex items-center gap-1">Junior role only if ≥ <Num value={staffCfg.minJunior} onChange={v => setStaff('minJunior', v)} suffix="h of work" width="w-16" ariaLabel="Minimum junior hours" /></span>
+                                    <span className="inline-flex items-center gap-1">Juniors per senior <Num value={staffCfg.jrPerSenior} onChange={v => setStaff('jrPerSenior', v)} width="w-14" ariaLabel="Juniors per senior" /></span>
+                                    <span className="inline-flex items-center gap-1">Minimum duration <Num value={staffCfg.minMonths} onChange={v => setStaff('minMonths', Math.floor(v))} suffix="months" width="w-14" ariaLabel="Minimum duration in months" /></span>
                                     <button onClick={() => setStaffCfg(DEFAULT_STAFF)} className="text-indigo-500 hover:underline">Reset</button>
                                 </div>
                                 <table className="text-xs tabular-nums">
@@ -879,7 +858,7 @@ const EffortEstimate: React.FC = () => {
                                         ))}
                                     </tbody>
                                 </table>
-                                <p className="text-slate-400">Juniors fill the remaining hours (Dev first; QA and BA juniors appear once they have enough work), and a Manager is added when seniors + juniors exceed {pmoCfg.mgrAfter}. Sizes use this scope's hours per form, so accelerators and ticked activities shift the thresholds.</p>
+                                <p className="text-slate-400">Everyone works 180 h a month while on the project. Juniors are {staffCfg.jrPerSenior} per senior (split Dev / QA / BA by the work), a Manager is added when any month has {pmoCfg.mgrAfter} or more seniors + juniors. The duration is the months this team needs to finish the hours, never below {staffCfg.minMonths}. If the hours cannot pay for everyone, Leads keep 180 h, Seniors step down to 90 h, and Juniors get what is left. Sizes use this scope's hours per form.</p>
                             </div>
                         </details>
                         {warnings.map(w => <p key={w} className="text-xs text-amber-600 dark:text-amber-400">⚠ {w}</p>)}
@@ -911,7 +890,7 @@ const EffortEstimate: React.FC = () => {
                                 </tbody>
                             </table>
                         </div>
-                        <p className="text-xs text-slate-400">Every Lead, Senior, Junior and Independent QA month is a multiple of {hoursPerMonth / 2} h ({hoursPerMonth / 2} = half-time person, {hoursPerMonth} = full-time). The estimate's hours are handed out Leads first (always on the project through their window), then Seniors, then Juniors take what is left — so when hours are short, Juniors are cut first. Avg. load is how full the people's {hoursPerMonth} h months are. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; Independent QA is sized on its own.</p>
+                        <p className="text-xs text-slate-400">Every Lead, Senior, Junior and Independent QA month is a multiple of {hoursPerMonth / 2} h ({hoursPerMonth / 2} = half-time person, {hoursPerMonth} = full-time). Hours are handed out Leads first, then Seniors (stepping down to {hoursPerMonth / 2} h if the pool is short), then Juniors take what is left. Avg. load is how full the people's {hoursPerMonth} h months are. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; Independent QA is sized on its own.</p>
                     </div>
 
                     <div className={`${card} space-y-3`}>
@@ -1045,7 +1024,7 @@ const EffortEstimate: React.FC = () => {
                             <ul className="text-sm text-slate-600 dark:text-slate-300 space-y-0.5">
                                 <li>{totalForms} forms: {tiers.map(t => `${counts[t.id] ?? 0} ${t.label.toLowerCase()}`).join(', ')}</li>
                                 <li>Activities: {calc.rows.map(r => r.a.name + (r.a.unit ? ` (${r.a.unit.count})` : '')).join(', ')}</li>
-                                <li>Independent QA {iqaPct}% of Build · PMO {fmt(shown.pmo)} h (Senior Manager {plan.pmo.smInit}→{plan.pmo.smSteady} h/month, MD {pmoCfg.mdPerMonth} h/month{plan.pmo.arch > 0 ? `, Architect ${f1(plan.pmo.archPerWeek)} h/week` : ''})</li>
+                                <li>Independent QA {iqaPct}% of Build · PMO {fmt(shown.pmo)} h (Senior Manager {fmt(plan.pmo.sm)} h, Manager {fmt(plan.pmo.manager)} h, MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? `, Architect ${f1(plan.pmo.archPerWeek)} h/week` : ''})</li>
                             </ul>
                         </div>
                         <div>

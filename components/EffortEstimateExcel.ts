@@ -250,9 +250,9 @@ export async function exportEffortExcel(d: XlData): Promise<void> {
     // ═════════════════════════════ Assumptions ═════════════════════════════
     const as = wb.addWorksheet('Assumptions', { properties: { tabColor: { argb: 'FF64748B' } } });
     setup(as, [26, 6, 120]);
-    title(as, 1, 'Effort Estimate — Assumptions', 'What was considered for this estimate. Generated from the inputs used for this workbook.', 3);
+    title(as, 1, 'Effort Estimate — Assumptions', 'What was considered for this estimate (shareable assumptions only). Generated from the inputs used for this workbook.', 3);
     let ar = 4;
-    d.assumptions.forEach(g => {
+    d.assumptions.filter(g => g.audience === 'shared').forEach(g => {
         section(as, ar++, g.title, 3);
         g.items.forEach((t, k) => {
             const nc = as.getCell(ar, 2); nc.value = k + 1; nc.font = { size: 10, color: { argb: 'FF64748B' } }; nc.alignment = { horizontal: 'center', vertical: 'top' };

@@ -1018,17 +1018,25 @@ const EffortEstimate: React.FC = () => {
             {/* ── Assumptions ── */}
             {tab === 'Assumptions' && (
                 <div className="space-y-4">
-                    <p className="text-xs text-slate-400">What was considered for this estimate. It is built from the current inputs, so it updates as you change them, and it is included in the Excel export.</p>
-                    <div className="grid gap-4 lg:grid-cols-2">
-                        {assumptions.map(g => (
-                            <div key={g.title} className={card}>
-                                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">{g.title}</p>
-                                <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
-                                    {g.items.map((t, k) => <li key={k}>{t}</li>)}
-                                </ul>
+                    <p className="text-xs text-slate-400">What was considered for this estimate. It is built from the current inputs, so it updates as you change them. Only the To Be Shared group is included in the Excel export.</p>
+                    {([['shared', 'To Be Shared', 'Goes to the client — included in the Excel export.'], ['internal', 'Internal', 'For our team only — not exported.']] as const).map(([aud, head, note]) => (
+                        <div key={aud} className={`${card} space-y-3 ${aud === 'internal' ? 'border-amber-300 dark:border-amber-800' : ''}`}>
+                            <div>
+                                <p className="text-base font-bold text-slate-800 dark:text-slate-100">{head}</p>
+                                <p className="text-xs text-slate-400">{note}</p>
                             </div>
-                        ))}
-                    </div>
+                            <div className="grid gap-4 lg:grid-cols-2">
+                                {assumptions.filter(g => g.audience === aud).map(g => (
+                                    <div key={g.title} className="rounded-lg border border-slate-100 dark:border-slate-700/60 p-3">
+                                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">{g.title}</p>
+                                        <ul className="list-disc pl-5 space-y-1.5 text-sm text-slate-600 dark:text-slate-300">
+                                            {g.items.map((t, k) => <li key={k}>{t}</li>)}
+                                        </ul>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    ))}
                 </div>
             )}
 

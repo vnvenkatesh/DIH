@@ -91,3 +91,4 @@ If MD + minimums + half-time Manager exceed the budget, PMO is flagged over budg
 
 - Sixth tab **Assumptions** lists what the estimate considers: scope and sizing, accelerators, E2E QA, team and staffing rules, PMO, timeline, pricing. Text is generated from the live inputs by `buildAssumptions()` in `components/effortEstimateAssumptions.ts`, so it updates as inputs change.
 - The same list is the fourth sheet of the Excel export (`XlData.assumptions`). When a rule changes in `EffortEstimate.tsx`, update the matching sentence in `effortEstimateAssumptions.ts`.
+- Assumptions are grouped by `audience`: **To Be Shared** (scope, accelerators, E2E QA, team and staffing, timeline) and **Internal** (PMO, pricing). The tab shows two headed blocks; the Excel Assumptions sheet exports only the shared groups.

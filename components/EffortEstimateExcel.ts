@@ -29,7 +29,7 @@ const GROUP_COLOR: Record<XlPlanRole['group'], { dark: string; light: string; na
     lead: { dark: 'FF6366F1', light: 'FFE0E7FF', name: 'Lead' },
     senior: { dark: 'FF0EA5E9', light: 'FFE0F2FE', name: 'Senior' },
     junior: { dark: 'FF10B981', light: 'FFD1FAE5', name: 'Junior' },
-    iqa: { dark: 'FFF59E0B', light: 'FFFEF3C7', name: 'Independent QA' },
+    iqa: { dark: 'FFF59E0B', light: 'FFFEF3C7', name: 'E2E QA' },
 };
 const PHASE_COLORS = ['FF6366F1', 'FF0EA5E9', 'FF14B8A6', 'FF10B981', 'FF84CC16', 'FFF59E0B', 'FFF97316', 'FFEC4899', 'FF8B5CF6'];
 const HRS = '#,##0', USD = '$#,##0', PCT = '0%';
@@ -121,7 +121,7 @@ export async function exportEffortExcel(d: XlData): Promise<void> {
     d.tiers.forEach((t, i) => body(sm, 25 + i, [t.label, t.count, t.hoursEach, { formula: `B${25 + i}*C${25 + i}` }], [undefined, '0', '0.0', HRS]));
     const tEnd = 24 + d.tiers.length;
     body(sm, tEnd + 1, ['Total forms / form-level hours', { formula: `SUM(B25:B${tEnd})` }, '', { formula: `SUM(D25:D${tEnd})` }], [undefined, '0', undefined, HRS], { bold: true, bg: GREY });
-    label(sm, tEnd + 2, 1, `Independent QA: ${d.iqaPct}% of Build hours.`);
+    label(sm, tEnd + 2, 1, `E2E QA: ${d.iqaPct}% of Build hours.`);
     label(sm, tEnd + 3, 1, `Activities: ${d.activities.map(a => a.name).join(', ')}`);
 
     const tl = tEnd + 5;
@@ -155,7 +155,7 @@ export async function exportEffortExcel(d: XlData): Promise<void> {
     const sumCols = [5, 6, 7, 8, 9, 10, 11, 12];
     const iq = aN + 1, sub = aN + 2, pm = aN + 3, tot = aN + 4;
     const iqVals = [d.manual.iqa, d.accel.iqa, 0, 0, d.manual.iqa, 0, 0, d.accel.iqa];
-    body(bd, iq, ['Independent QA — end-to-end', 'Project', `${d.iqaPct}% of Build hours`, '', ...iqVals], [undefined, undefined, undefined, undefined, HRS, HRS, HRS, HRS, HRS, HRS, HRS, HRS]);
+    body(bd, iq, ['E2E QA — end-to-end', 'Project', `${d.iqaPct}% of Build hours`, '', ...iqVals], [undefined, undefined, undefined, undefined, HRS, HRS, HRS, HRS, HRS, HRS, HRS, HRS]);
     bd.getCell(iq, 2).alignment = { horizontal: 'center' };
     body(bd, sub, ['Subtotal before PMO', '', '', '', ...sumCols.map(c => ({ formula: `SUM(${colL(c)}${a0}:${colL(c)}${iq})` }))], [undefined, undefined, undefined, undefined, HRS, HRS, HRS, HRS, HRS, HRS, HRS, HRS], { bold: true, bg: GREY });
     body(bd, pm, ['PMO (see breakdown below)', '', '', '', d.manual.pmo, d.accel.pmo, '', '', '', '', '', ''], [undefined, undefined, undefined, undefined, HRS, HRS]);

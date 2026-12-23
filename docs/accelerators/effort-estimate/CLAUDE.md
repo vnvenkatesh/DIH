@@ -80,3 +80,9 @@ If MD + minimums + half-time Manager exceed the budget, PMO is flagged over budg
 - Tabs: **Summary** (editable blended-rate / contingency cells, hours and price by role for Manual vs With accelerators, saving, scope mix, team & timeline for both scenarios), **Build Details** (activities with basis, saving %, hours and BA/Build/QA split for both scenarios, Independent QA, subtotal, PMO, total, PMO breakdown), **Resources & Timeline** (team table, month-by-month hours coloured by level, people per month, capacity/utilisation, phase Gantt by month). The timeline/resources tabs follow the scenario selected in the header.
 - Totals and prices are live formulas; the prices reference `Summary!C5` (rate) and `Summary!C6` (contingency). Row positions on Summary are fixed (rate row 5, contingency row 6, totals row 14).
 - The exporter takes a plain `XlData` object built in `EffortEstimate.tsx` (`excel()`); it imports nothing from the component, so no circular dependency.
+
+## Closing month and E2E QA rename
+
+- "Independent QA" is now called **E2E QA** everywhere in the UI and the Excel export (code ids such as `iqa` / `iqaPct` are unchanged).
+- The last month (`WRAP_MONTHS = 1`: production deployment + hypercare) is light: **Juniors and E2E QA have no hours in it**; only PMO, Leads and Seniors remain. Implemented in `win()` inside `buildPlan` by capping the window end of the `junior` and `iqa` groups at `nM − WRAP_MONTHS` (only when the plan is longer than that).
+- Side effect: with a shorter E2E QA window the same hours need slightly more people (e.g. 1000 forms: 5 → 6 E2E QA).

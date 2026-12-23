@@ -149,13 +149,14 @@ const ROLE_DEFS: { id: RoleKey; label: string; color: string; group: Group }[] =
     { id: 'jr_dev', label: 'Junior Dev', color: 'bg-emerald-600', group: 'junior' },
     { id: 'jr_qa', label: 'Junior QA', color: 'bg-emerald-500', group: 'junior' },
     { id: 'jr_ba', label: 'Junior BA', color: 'bg-emerald-400', group: 'junior' },
-    { id: 'iqa', label: 'Independent QA', color: 'bg-amber-500', group: 'iqa' },
+    { id: 'iqa', label: 'E2E QA', color: 'bg-amber-500', group: 'iqa' },
 ];
 const WIN_GROUPS: { id: Exclude<Group, 'pmo'>; label: string; color: string }[] = [
     { id: 'lead', label: 'Leads', color: 'bg-indigo-500' }, { id: 'senior', label: 'Seniors', color: 'bg-sky-500' },
-    { id: 'junior', label: 'Juniors', color: 'bg-emerald-500' }, { id: 'iqa', label: 'Independent QA', color: 'bg-amber-500' },
+    { id: 'junior', label: 'Juniors', color: 'bg-emerald-500' }, { id: 'iqa', label: 'E2E QA', color: 'bg-amber-500' },
 ];
 const WEEKS_PER_MONTH = 4.345;
+const WRAP_MONTHS = 1;   // closing month(s): production deployment + hypercare, no Juniors / E2E QA
 
 interface Win { start: number; end: number }   // % of the project duration
 const DEFAULT_WINDOWS: Record<Group, Win> = {
@@ -250,8 +251,11 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
     const win = (id: RoleKey, Dm: number) => {
         const nM = Dm > 0 ? Math.max(1, Math.ceil(Dm - 1e-9)) : 0;
         const w = o.windows[defOf(id).group];
-        const startM = w.start <= 0 ? 0 : Math.min(nM - 1, Math.round((Dm * w.start) / 100));
-        const endM = w.end >= 100 ? nM : Math.min(nM, Math.max(startM + 1, Math.round((Dm * w.end) / 100)));
+        // The last month(s) (production deployment + hypercare) are light: only PMO, Leads and Seniors stay. Juniors and E2E QA wrap up before prod.
+        const wrap = (defOf(id).group === 'junior' || defOf(id).group === 'iqa') && nM > WRAP_MONTHS ? WRAP_MONTHS : 0;
+        const cap = nM - wrap;
+        const startM = w.start <= 0 ? 0 : Math.min(cap - 1, Math.round((Dm * w.start) / 100));
+        const endM = w.end >= 100 ? cap : Math.min(cap, Math.max(startM + 1, Math.round((Dm * w.end) / 100)));
         return { startM, endM, winM: Math.max(1, endM - startM), nM };
     };
 
@@ -498,7 +502,7 @@ const EffortEstimate: React.FC = () => {
     const csv = () => {
         const q = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
         const lines: (string | number)[][] = [
-            ['Effort Estimate'], ['Templates', totalForms], ...tiers.map(t => [`${t.label} (${t.hours}h each)`, counts[t.id] ?? 0]), ['Independent QA % of Build', iqaPct], ['Senior Manager h (total)', Math.round(plan.pmo.sm)], ['Manager h (total)', Math.round(plan.pmo.manager)], ['MD h (total)', Math.round(plan.pmo.md)], ['Architect h/week', f1(plan.pmo.archPerWeek)], [],
+            ['Effort Estimate'], ['Templates', totalForms], ...tiers.map(t => [`${t.label} (${t.hours}h each)`, counts[t.id] ?? 0]), ['E2E QA % of Build', iqaPct], ['Senior Manager h (total)', Math.round(plan.pmo.sm)], ['Manager h (total)', Math.round(plan.pmo.manager)], ['MD h (total)', Math.round(plan.pmo.md)], ['Architect h/week', f1(plan.pmo.archPerWeek)], [],
             ['Activity', 'Level', 'Manual hours', 'With accelerators', 'BA (manual)', 'Build (manual)', 'QA (manual)', 'BA (accel)', 'Build (accel)', 'QA (accel)'],
             ...calc.rows.map(r => [r.a.name + (r.a.unit ? ` (${r.a.unit.count} ${r.a.unit.label})` : ''), r.a.group === 'form' ? 'Per template' : 'Project', Math.round(r.manual), Math.round(r.accel), ...ROLES.map(x => Math.round(r.roleManual[x.id])), ...ROLES.map(x => Math.round(r.roleAccel[x.id]))]),
             [], ['Role', 'Manual hours', 'With accelerators'],
@@ -639,8 +643,8 @@ const EffortEstimate: React.FC = () => {
                         </div>
                         <p className="text-xs text-slate-400 mt-2">Tip: Cluster's complexity tiers can tell you the real mix — enter its counts under “I know the mix”.</p>
                     </Section>
-                    <Section title="Independent QA" summary={`${iqaPct}% of Build · ${fmt(shown.iqa)} h`}>
-                        <div className="mt-2 flex flex-wrap items-center gap-3"><Num value={iqaPct} onChange={setIqaPct} suffix="% of Build effort" width="w-20" ariaLabel="Independent QA percent of build" /><span className="text-xs text-slate-400">A separate team covering end-to-end testing, on top of the form-level QA. Currently {fmt(shown.iqa)} h.</span></div>
+                    <Section title="E2E QA" summary={`${iqaPct}% of Build · ${fmt(shown.iqa)} h`}>
+                        <div className="mt-2 flex flex-wrap items-center gap-3"><Num value={iqaPct} onChange={setIqaPct} suffix="% of Build effort" width="w-20" ariaLabel="E2E QA percent of build" /><span className="text-xs text-slate-400">A separate team covering end-to-end testing, on top of the form-level QA. Currently {fmt(shown.iqa)} h.</span></div>
                     </Section>
                     <Section title="PMO" summary={`${fmt(shown.pmo)} h · ${f1(shown.ba + shown.build + shown.qa > 0 ? (shown.pmo / (shown.ba + shown.build + shown.qa)) * 100 : 0)}% of delivery hours${plan.pmo.over ? ' · over budget' : ''}`}>
                         <div className="space-y-2">
@@ -789,7 +793,7 @@ const EffortEstimate: React.FC = () => {
                                         );
                                     })}
                                     <tr className="border-b border-slate-100 dark:border-slate-700/60 text-right tabular-nums text-slate-700 dark:text-slate-200">
-                                        <td className="py-1.5 pr-3 text-left">Independent QA — end-to-end <span className="text-[10px] text-slate-400">{iqaPct}% of Build</span></td>
+                                        <td className="py-1.5 pr-3 text-left">E2E QA — end-to-end <span className="text-[10px] text-slate-400">{iqaPct}% of Build</span></td>
                                         <td className="py-1.5 px-2">{fmt(tot.manual.iqa)}</td><td className="py-1.5 px-2">{fmt(tot.accel.iqa)}</td>
                                         <td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">—</td><td className="py-1.5 px-2">{fmt(shown.iqa)}</td>
                                     </tr>
@@ -809,7 +813,7 @@ const EffortEstimate: React.FC = () => {
                                 </tbody>
                             </table>
                         </div>
-                        <p className="text-xs text-slate-400">Per-form activities use {fmt(formHours)} h (forms × hours per tier); project-level percentages are of that same figure, so they scale with the number and complexity of forms. Integration and vendor testing are count × hours each. Independent QA is a percentage of the Build hours. PMO is not a percentage: it follows the duration set on the Resources &amp; Timeline tab. Accelerator savings are planning assumptions, not measured results.</p>
+                        <p className="text-xs text-slate-400">Per-form activities use {fmt(formHours)} h (forms × hours per tier); project-level percentages are of that same figure, so they scale with the number and complexity of forms. Integration and vendor testing are count × hours each. E2E QA is a percentage of the Build hours. PMO is not a percentage: it follows the duration set on the Resources &amp; Timeline tab. Accelerator savings are planning assumptions, not measured results.</p>
                     </div>
                 </>
             )}
@@ -923,7 +927,7 @@ const EffortEstimate: React.FC = () => {
                                 </tbody>
                             </table>
                         </div>
-                        <p className="text-xs text-slate-400">Every Lead, Senior, Junior and Independent QA month is a multiple of {hoursPerMonth / 2} h ({hoursPerMonth / 2} = half-time person, {hoursPerMonth} = full-time). Hours are handed out Leads first, then Seniors (stepping down to {hoursPerMonth / 2} h if the pool is short), then Juniors take what is left. Avg. load is how full the people's {hoursPerMonth} h months are. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; Independent QA is sized on its own.</p>
+                        <p className="text-xs text-slate-400">Every Lead, Senior, Junior and E2E QA month is a multiple of {hoursPerMonth / 2} h ({hoursPerMonth / 2} = half-time person, {hoursPerMonth} = full-time). Hours are handed out Leads first, then Seniors (stepping down to {hoursPerMonth / 2} h if the pool is short), then Juniors take what is left. Avg. load is how full the people's {hoursPerMonth} h months are. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; E2E QA is sized on its own.</p>
                     </div>
 
                     <div className={`${card} space-y-3`}>
@@ -969,7 +973,7 @@ const EffortEstimate: React.FC = () => {
                                         </div>
                                     ))}
                                 </div>
-                                <p className="text-xs text-slate-400">Hours are spread evenly across the months a role is on the project (partial first/last months carry proportionally fewer hours). PMO (Senior Manager, Manager, MD, Architect, Delivery Lead) runs throughout; Leads join early and stay; Seniors join later and stay; Juniors join later still and roll off early; Independent QA joins once build is well under way — change the join/leave points above.</p>
+                                <p className="text-xs text-slate-400">Hours are spread evenly across the months a role is on the project (partial first/last months carry proportionally fewer hours). PMO (Senior Manager, Manager, MD, Architect, Delivery Lead) runs throughout; Leads join early and stay; Seniors join later and stay; Juniors join later still and roll off early; E2E QA joins once build is well under way — change the join/leave points above.</p>
                             </>
                         ) : <p className="text-sm text-slate-400">Nothing to plan — tick some activities and set a duration or team.</p>}
                     </div>
@@ -1057,7 +1061,7 @@ const EffortEstimate: React.FC = () => {
                             <ul className="text-sm text-slate-600 dark:text-slate-300 space-y-0.5">
                                 <li>{totalForms} forms: {tiers.map(t => `${counts[t.id] ?? 0} ${t.label.toLowerCase()}`).join(', ')}</li>
                                 <li>Activities: {calc.rows.map(r => r.a.name + (r.a.unit ? ` (${r.a.unit.count})` : '')).join(', ')}</li>
-                                <li>Independent QA {iqaPct}% of Build · PMO {fmt(shown.pmo)} h (Senior Manager {fmt(plan.pmo.sm)} h, Manager {fmt(plan.pmo.manager)} h, MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? `, Architect ${f1(plan.pmo.archPerWeek)} h/week` : ''})</li>
+                                <li>E2E QA {iqaPct}% of Build · PMO {fmt(shown.pmo)} h (Senior Manager {fmt(plan.pmo.sm)} h, Manager {fmt(plan.pmo.manager)} h, MD {fmt(plan.pmo.md)} h{plan.pmo.arch > 0 ? `, Architect ${f1(plan.pmo.archPerWeek)} h/week` : ''})</li>
                             </ul>
                         </div>
                         <div>

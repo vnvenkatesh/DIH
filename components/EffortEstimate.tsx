@@ -829,6 +829,8 @@ const EffortEstimate: React.FC = () => {
                             </div>
                             <p className="text-xs text-slate-400">Scenario: <b>{view === 'accel' ? 'with accelerators' : 'manual'}</b> ({fmt(shown.total)} h) — change it in the header.</p>
                         </div>
+                        <Section nested title="Planning settings" summary={`${mode === 'auto' ? `Auto · ${f1(plan.Dm)} months` : `Target ${f1(durMonths)} months`} · ${hoursPerMonth} h per person per month · hours mix ${LEVELS.map(l => pyramid[l.id]).join('/')}`}>
+                        <div className="space-y-4 mt-2">
                         <div className="flex flex-wrap items-end gap-x-8 gap-y-3 text-xs text-slate-500 dark:text-slate-400">
                             {mode === 'duration' ? (
                                 <div>
@@ -898,14 +900,13 @@ const EffortEstimate: React.FC = () => {
                                 <p className="text-slate-400">Everyone works 180 h a month while on the project. Juniors are {staffCfg.jrPerSenior} per senior (split Dev / QA / BA by the work), a Manager is added when any month has {pmoCfg.mgrAfter} or more seniors + juniors. The duration is the months this team needs to finish the hours, never below {staffCfg.minMonths}. If the hours cannot pay for everyone, Leads keep 180 h, Seniors step down to 90 h, and Juniors get what is left. Sizes use this scope's hours per form.</p>
                             </div>
                         </details>
+                        </div>
+                        </Section>
                         {warnings.map(w => <p key={w} className="text-xs text-amber-600 dark:text-amber-400">⚠ {w}</p>)}
                     </div>
 
-                    <div className={`${card} space-y-3`}>
-                        <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Resource mix</p>
-                            <p className="text-xs text-slate-400">{plan.heads} people in total · {f1(plan.Dm)} months · peak {plan.peakHeads} on the project at once · {hoursPerMonth} h per person per month</p>
-                        </div>
+                    <div className="bg-white dark:bg-slate-800 rounded-xl"><Section title="Resource mix" summary={`${plan.heads} people in total · ${f1(plan.Dm)} months · peak ${plan.peakHeads} on the project at once · ${hoursPerMonth} h per person per month`}>
+                        <div className="space-y-3 mt-2">
                         <div className="overflow-x-auto">
                             <table className="w-full text-sm">
                                 <thead><tr className="text-xs text-slate-500 dark:text-slate-400 text-right border-b border-slate-200 dark:border-slate-700">
@@ -928,7 +929,8 @@ const EffortEstimate: React.FC = () => {
                             </table>
                         </div>
                         <p className="text-xs text-slate-400">Every Lead, Senior, Junior and E2E QA month is a multiple of {hoursPerMonth / 2} h ({hoursPerMonth / 2} = half-time person, {hoursPerMonth} = full-time). Hours are handed out Leads first, then Seniors (stepping down to {hoursPerMonth / 2} h if the pool is short), then Juniors take what is left. Avg. load is how full the people's {hoursPerMonth} h months are. In “team” mode the duration is set by the most constrained role. The PMO roles are one person each, present every month (hours = duration × the weekly / monthly figures on the Scope tab). Delivery roles follow the staffing rules above; E2E QA is sized on its own.</p>
-                    </div>
+                        </div>
+                    </Section></div>
 
                     <div className={`${card} space-y-3`}>
                         <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Month-wise resource allocation</p>

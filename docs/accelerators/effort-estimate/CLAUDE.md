@@ -65,3 +65,11 @@ If MD + minimums + half-time Manager exceed the budget, PMO is flagged over budg
 - **PMO** (budget `pct` % of BA+Build+QA, default 17.5; effort does not depend on duration except the one-person caps below): MD = 1% of delivery hours, max 5 h/month; Senior Manager = 5% of delivery hours, double weight in the first 2 months, steps of 10 h (min 10); **Manager** from month 1 to the end whenever any month of the natural plan has ≥ 4 seniors + juniors, takes what the budget leaves after MD, SM and 25% of Architect/Delivery Lead, in 45 h blocks (earliest months 90 → 180), at least one block every month even if over budget; Architect (> 10,000 h) and Delivery Lead (≥ 16,000 h) lifted with the remainder. In a squeezed duration one person cannot exceed 180 h/month (Manager, SM), so PMO totals can drop.
 - Removed: team-size entry mode, standard-duration (sqrt) rule, SM monthly profile inputs, hours-per-week Manager range.
 - **Scope tab layout:** parameters sit in collapsible groups (`Section` component, native `<details>`): Forms & complexity (open by default), Independent QA, PMO with nested Budget (open), MD & Senior Manager, Manager, Architect & Delivery Lead. Each header shows the current result; Expand all / Collapse all on top.
+
+## 90 h only at the edges of a person's stay (latest rule)
+
+- Allocation is done **per person**, not per role. For Lead / Senior / Junior (and Independent QA) a person works **180 h in every middle month**; 90 h appears only in their **first and/or last month** (even unit count → `[90, 180…180, 90]`, odd → `[90, 180…180]`; if the units do not fit the window, all months are 180).
+- Anchors: Leads and Juniors start at the window start; Seniors and Independent QA are anchored to the window end (when hours are squeezed they join later and stay until the end).
+- Role rows in the month matrix are the sum over persons, so a 3-person role shows 270/540 in edge months.
+- Manager activation uses the **rule team** (seniors + juniors from `rolesFor`) reaching `mgrAfter` (4), not the hours that survive allocation, so the Manager exists from month 1 even at 100 forms where juniors can get 0 h.
+- Known oddity: at ~100 forms Leads/Seniors absorb the hours first, so juniors may be absent.

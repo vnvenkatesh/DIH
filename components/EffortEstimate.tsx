@@ -287,39 +287,49 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
         while (scale < 40 && capacity(Dm, scale) < P) scale = Math.round((scale + 0.25) * 100) / 100;
     }
 
-    // Hand the hours out.
+    // Hand the hours out. One person is on the project for `k` consecutive months at 180 h, except that the first and/or last month may be 90 h
+    // (a person never has a 90 h month in the middle). With u half-time units: even u = a 90 h first and last month around 180 h months (or all 180 h
+    // when they fill the whole window), odd u = one 90 h end month.
+    const personPattern = (u: number, w: { startM: number; endM: number; winM: number }, nM: number, anchor: 'start' | 'end') => {
+        const arr = Array.from({ length: nM }, () => 0);
+        if (u <= 0) return arr;
+        let seq: number[];
+        if (u % 2 === 0) seq = u / 2 + 1 <= w.winM ? [1, ...Array.from({ length: u / 2 - 1 }, () => 2), 1] : Array.from({ length: u / 2 }, () => 2);
+        else seq = [1, ...Array.from({ length: (u - 1) / 2 }, () => 2)];
+        const st = anchor === 'start' ? w.startM : Math.max(w.startM, w.endM - seq.length);
+        seq.forEach((x, i) => { if (st + i < nM) arr[st + i] = x; });
+        return arr;
+    };
     const allocate = (D: number, s: number) => {
         const heads = rolesFor(s);
         const nM = win('mgr', D).nM;
         const ids = ROLE_DEFS.map(d => d.id).filter(id => (heads[id] ?? 0) > 0);
-        const units: Record<string, number[]> = {}, upp: Record<string, number> = {};
-        const pat = (U: number, h: number, u: number, w: { startM: number; endM: number }) => {
-            const arr = Array.from({ length: nM }, () => 0); let rem = U;
-            for (let m = w.startM; m < w.endM && rem > 0; m++) { arr[m] = Math.min(h * u, rem); rem -= arr[m]; }
-            return arr;
+        const pp: Record<string, number[][]> = {};          // role -> person -> units per month
+        const roleUnits = (id: RoleKey, U: number, anchor: 'start' | 'end', h = heads[id] ?? 0) => {
+            const w = win(id, D), base = Math.floor(U / Math.max(1, h)), extra = U % Math.max(1, h);
+            pp[id] = Array.from({ length: h }, (_, i) => personPattern(base + (i < extra ? 1 : 0), w, nM, anchor));
         };
         let left = P;
         const grp = (g: Group) => ids.filter(id => defOf(id).group === g);
-        grp('lead').forEach(id => { const w = win(id, D), U = Math.min(2 * w.winM, left); left -= U; units[id] = pat(U, 1, 2, w); upp[id] = 2; });
-        const sd = grp('senior').reduce((n, id) => n + (heads[id] ?? 0) * 2 * win(id, D).winM, 0);
-        const su = left >= sd ? 2 : 1;                                   // step seniors down from 180 to 90 when the pool is short
-        grp('senior').forEach(id => { const w = win(id, D), h = heads[id] ?? 0, U = Math.min(h * su * w.winM, left); left -= U; units[id] = pat(U, h, su, w); upp[id] = su; });
+        // Leads first (on from the start), then Seniors (kept to the end, so a squeeze makes them join later), then Juniors take what is left.
+        grp('lead').forEach(id => { const U = Math.min(2 * win(id, D).winM, left); left -= U; roleUnits(id, U, 'start'); });
+        grp('senior').forEach(id => { const U = Math.min((heads[id] ?? 0) * 2 * win(id, D).winM, left); left -= U; roleUnits(id, U, 'end'); });
         const jr = grp('junior'), jd = jr.map(id => (heads[id] ?? 0) * 2 * win(id, D).winM), jt = Math.min(jd.reduce((a, b) => a + b, 0), left);
         const ju = jd.some(x => x > 0) ? largest(jt, jd) : jr.map(() => 0);
-        jr.forEach((id, i) => { const w = win(id, D); units[id] = pat(Math.min(ju[i], jd[i]), heads[id] ?? 0, 2, w); upp[id] = 2; });
+        jr.forEach((id, i) => roleUnits(id, Math.min(ju[i], jd[i]), 'start'));
         left -= ju.reduce((a, b) => a + b, 0);
-        if (t.iqa > 0) { const w = win('iqa', D), U = Math.max(1, Math.round(t.iqa / unit)), h = Math.max(1, Math.ceil(U / (2 * w.winM))); units.iqa = pat(U, h, 2, w); upp.iqa = 2; ids.push('iqa'); heads.iqa = h; }
-        return { ids, units, upp, short: Math.max(0, left), nM, heads };
+        if (t.iqa > 0) { const w = win('iqa', D), U = Math.max(1, Math.round(t.iqa / unit)), h = Math.max(1, Math.ceil(U / (2 * w.winM))); heads.iqa = h; ids.push('iqa'); roleUnits('iqa', U, 'end', h); }
+        const units: Record<string, number[]> = Object.fromEntries(ids.map(id => [id, Array.from({ length: nM }, (_, m) => (pp[id] ?? []).reduce((n, p) => n + p[m], 0))]));
+        return { ids, units, pp, short: Math.max(0, left), nM, heads };
     };
     const plan = allocate(Dm, scale);
-    const nat = allocate(Dnat, 1);
     const nM = plan.nM;
     const D = Dm * WEEKS_PER_MONTH;
     const placed = schedule(phases, D);
 
-    // Manager: wanted from month 1 whenever any month of the natural plan has `mgrAfter` or more seniors + juniors.
-    const srjAt = (a: ReturnType<typeof allocate>, m: number) => a.ids.filter(id => defOf(id).group === 'senior' || defOf(id).group === 'junior').reduce((n, id) => n + Math.ceil((a.units[id]?.[m] ?? 0) / a.upp[id]), 0);
-    const managerOn = delivery > 0 && Array.from({ length: nat.nM }, (_, m) => srjAt(nat, m)).some(n => n >= o.pmo.mgrAfter);
+    // Manager: wanted from month 1 whenever the team has `mgrAfter` or more seniors + juniors (counted from the rule team, whatever the squeeze does to them).
+    const teamSrj = (() => { const h = rolesFor(1); return (Object.keys(h) as RoleKey[]).filter(id => defOf(id).group === 'senior' || defOf(id).group === 'junior').reduce((n, id) => n + (h[id] ?? 0), 0); })();
+    const managerOn = delivery > 0 && teamSrj >= o.pmo.mgrAfter;
     const pm = pmoHours(delivery, Dnat, o.pmo, hpm, sr.dlead && delivery > 0, managerOn);
 
     const mk = (id: RoleKey, hours: number, profile?: number[]) => {
@@ -331,17 +341,18 @@ function buildPlan(rows: Row[], view: 'accel' | 'manual', t: Totals, o: PlanOpts
             startM: Math.max(0, first), endM: first < 0 ? 0 : last + 1, monthHeads, monthHours, monthCap: monthHeads.map(h => h), hoursByRole: { ba: 0, build: 0, qa: 0 } };
     };
     const mkU = (id: RoleKey) => {
-        const d = defOf(id), units = plan.units[id], u = plan.upp[id];
-        const monthHours = units.map(x => x * unit), monthHeads = units.map(x => Math.ceil(x / u)), monthCap = units.map(x => x / 2);
+        const d = defOf(id), persons = plan.pp[id] ?? [], units = plan.units[id];
+        const monthHours = units.map(x => x * unit), monthCap = units.map(x => x / 2);
+        const monthHeads = units.map((_, m) => persons.filter(p => p[m] > 0).length);
         const hours = monthHours.reduce((a, b) => a + b, 0);
-        const heads = Math.max(0, ...monthHeads), peak = Math.max(0, ...units);
-        const ft = u === 2 ? Math.floor(peak / 2) : 0, pt = u === 2 ? peak % 2 : peak;
+        const heads = Math.max(0, ...monthHeads), pk = monthHeads.indexOf(heads);
+        const ft = persons.filter(p => p[pk] === 2).length, pt = persons.filter(p => p[pk] === 1).length;
         const first = units.findIndex(x => x > 0), last = units.length - 1 - [...units].reverse().findIndex(x => x > 0);
         const fns = FN_OF[id] ?? [], fw = fns.reduce((n, fn) => n + F[fn], 0) || 1;
         const by = { ba: 0, build: 0, qa: 0 };
         fns.forEach(fn => { by[fn === 'dev' ? 'build' : fn] += (hours * F[fn]) / fw; });
         const capSum = monthHeads.reduce((a, b) => a + b, 0) * hpm;
-        return { id, label: d.label, color: d.color, group: d.group, hours, fte: hours / hpm / Math.max(1, units.filter(x => x > 0).length), cap: peak / 2, ft, pt, heads, util: capSum > 0 ? hours / capSum : 0,
+        return { id, label: d.label, color: d.color, group: d.group, hours, fte: hours / hpm / Math.max(1, units.filter(x => x > 0).length), cap: Math.max(0, ...monthCap), ft, pt, heads, util: capSum > 0 ? hours / capSum : 0,
             startM: Math.max(0, first), endM: first < 0 ? 0 : last + 1, monthHeads, monthHours, monthCap, hoursByRole: by };
     };
     const delivRows = plan.ids.map(mkU).filter(r => r.hours > 0);

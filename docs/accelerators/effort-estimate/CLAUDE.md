@@ -73,3 +73,10 @@ If MD + minimums + half-time Manager exceed the budget, PMO is flagged over budg
 - Role rows in the month matrix are the sum over persons, so a 3-person role shows 270/540 in edge months.
 - Manager activation uses the **rule team** (seniors + juniors from `rolesFor`) reaching `mgrAfter` (4), not the hours that survive allocation, so the Manager exists from month 1 even at 100 forms where juniors can get 0 h.
 - Known oddity: at ~100 forms Leads/Seniors absorb the hours first, so juniors may be absent.
+
+## Excel export
+
+- Header **Excel** button (the CSV button stays) downloads `effort-estimate.xlsx`, built by `components/EffortEstimateExcel.ts` with `exceljs` (new dependency, loaded with a dynamic `import()` so it is a separate chunk).
+- Tabs: **Summary** (editable blended-rate / contingency cells, hours and price by role for Manual vs With accelerators, saving, scope mix, team & timeline for both scenarios), **Build Details** (activities with basis, saving %, hours and BA/Build/QA split for both scenarios, Independent QA, subtotal, PMO, total, PMO breakdown), **Resources & Timeline** (team table, month-by-month hours coloured by level, people per month, capacity/utilisation, phase Gantt by month). The timeline/resources tabs follow the scenario selected in the header.
+- Totals and prices are live formulas; the prices reference `Summary!C5` (rate) and `Summary!C6` (contingency). Row positions on Summary are fixed (rate row 5, contingency row 6, totals row 14).
+- The exporter takes a plain `XlData` object built in `EffortEstimate.tsx` (`excel()`); it imports nothing from the component, so no circular dependency.

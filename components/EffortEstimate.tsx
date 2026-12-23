@@ -520,6 +520,27 @@ const EffortEstimate: React.FC = () => {
         const a = document.createElement('a'); a.href = url; a.download = 'effort-estimate.csv'; a.click(); URL.revokeObjectURL(url);
     };
 
+    const toXlPlan = (pl: typeof planAccel) => ({
+        Dm: pl.Dm, D: pl.D, nM: pl.nM, heads: pl.heads, peakHeads: pl.peakHeads, pmo: pl.pmo, all: pl.all, totalHeadsByMonth: pl.totalHeadsByMonth, totalHoursByMonth: pl.totalHoursByMonth,
+        phases: pl.phases.map(x => ({ label: x.label, hours: x.hours, start: x.start, end: x.end })),
+    });
+    const [xlBusy, setXlBusy] = useState(false);
+    const excel = async () => {
+        setXlBusy(true);
+        try {
+            const { exportEffortExcel } = await import('./EffortEstimateExcel');
+            await exportEffortExcel({
+                scenario: view === 'accel' ? 'with accelerators' : 'manual', forms: totalForms, formHours, iqaPct, rate, contingency, hoursPerMonth, weeksPerMonth: WEEKS_PER_MONTH,
+                tiers: tiers.map(t => ({ label: t.label, hoursEach: t.hours, count: counts[t.id] ?? 0 })),
+                activities: calc.rows.map(r => ({
+                    name: r.a.name, level: r.a.group, saving: r.a.saving, manual: r.manual, accel: r.accel, roleManual: r.roleManual, roleAccel: r.roleAccel,
+                    basis: r.a.unit ? `${r.a.unit.count} × ${r.a.unit.hoursEach} h (${r.a.unit.label})` : r.a.group === 'form' ? `${r.a.pct}% of per-form hours` : `${r.a.pct}% of form-level hours`,
+                })),
+                manual: tot.manual, accel: tot.accel, planManual: toXlPlan(planManual), planAccel: toXlPlan(planAccel), plan: toXlPlan(plan),
+            });
+        } finally { setXlBusy(false); }
+    };
+
     const getPayload = () => ({
         templates: totalForms, mix: Object.fromEntries(tiers.map(t => [t.label, { count: counts[t.id], hoursEach: t.hours }])), independentQaPct: iqaPct, pmo: { seniorManagerHours: Math.round(plan.pmo.sm), mdHours: Math.round(plan.pmo.md), architectHours: Math.round(plan.pmo.arch) },
         activities: calc.rows.map(r => ({ name: r.a.name, level: r.a.group, pct: r.a.pct, unit: r.a.unit, saving: r.a.saving, manualHours: Math.round(r.manual), acceleratedHours: Math.round(r.accel) })),
@@ -566,6 +587,7 @@ const EffortEstimate: React.FC = () => {
                         <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-600 overflow-hidden text-xs font-semibold" role="group" aria-label="Scenario">
                             {(['accel', 'manual'] as const).map(v => <button key={v} onClick={() => setView(v)} className={`px-3 py-1.5 ${view === v ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>{v === 'accel' ? 'With accelerators' : 'Manual'}</button>)}
                         </div>
+                        <button onClick={excel} disabled={xlBusy} className="text-xs font-semibold px-3 py-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60">{xlBusy ? 'Preparing…' : 'Excel'}</button>
                         <button onClick={csv} className="text-xs font-semibold px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700">CSV</button>
                         <SaveToProjectButton accelerator="Effort Estimate" title={`Effort estimate — ${totalForms} templates`}
                             summary={`${fmt(tot.manual.total)} h manual, ${fmt(tot.accel.total)} h with accelerators; ${usd(price(tot.accel.total))} (accel.)`} getPayload={getPayload} />
